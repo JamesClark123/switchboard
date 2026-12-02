@@ -23,14 +23,15 @@ Paths are relative to the repository root:
 The developer accepted PR #21's *Proposed deferrals*. **This list overrides the task text below** wherever they
 conflict; research R14 lists the same items as known limitations.
 
-- ~~**No bulk Replace.**~~ *(SWI-25 A1: `ReplaceDetachedAgent` replaces every named, or every idle detached,
-  sandbox's agent with an outcome each; `R` on the Workers view names the idle detached workers and calls it per
+- ~~**No bulk Replace.**~~ *(SWI-25 A1: `ReplaceDetachedAgent` replaces every named sandbox's agent, or every
+  idle detached worker's (`all_idle`: a worker with no run; never a sandbox with no controller), with an outcome each; `R` on the Workers view names the idle detached workers and calls it per
   owning daemon. Workers with a run keep `t` → Replace. The `ReapOrphan` call-site guard allows three callers:
   `AttachAgent` with `replace_orphan`, `DeliverWorkerStep.restart` and `grpc/orphan_rpcs.go`.)*
 - ~~**No aggregated start-up notification.**~~ *(SWI-25 A2: the start-up check's probes are a batch; the orphans
   they find are notified once, as `NOTIFICATION_KIND_AGENTS_DETACHED_AT_START` with `NotificationEvent.affected`,
   when the last probe ends. A lone orphan, or one found later, keeps its own `AGENT_DETACHED`. `enter` opens the
-  orchestrator's Workers view, a picker over several orchestrators, or the list.)*
+  orchestrator's Workers view, a picker over several orchestrators (with a last "sandbox list" choice when plain
+  sandboxes are among them, also beside one orchestrator), or the list.)*
 - ~~**No `NOTIFICATION_KIND_AGENT_CHECK_FAILED` and no run-note overlay.**~~ *(SWI-25 A3: kind 11, raised once as
   the check flips to CHECK_FAILED; the failure is overlaid on `controller.run.step_note` while it lasts and the
   earlier note restored after; the orchestrator mirrors it into `Run.step_note` and never pushes over it.)*
@@ -39,10 +40,12 @@ conflict; research R14 lists the same items as known limitations.
 - ~~**Generic busy message.**~~ *(SWI-25 A5: `sandbox.RuntimeBusyError` names the holder: `sandbox is stopping; try
   again`, `checking for a detached agent; try again`, …; it still matches `agent.ErrBusy`.)*
 - ~~**Plain orphan notes.**~~ *(SWI-25 A6: the row note, notification and halt notes append the agent's last state,
-  time and process count after the unchanged prefix, e.g. `agent detached by a daemon restart (last: working,
-  10:42, 4 procs) — t to Replace or Wait`; `switchboardproto.DetachedDetail`. A close's hold note keeps its short
-  text and puts the detail last, so a row that cuts it keeps what frees the worker: `agent detached; t → Replace frees
-  it; clear retries stopped (last: working, 10:42, 4 procs)`.)*
+  time and process count after the unchanged prefix and what to do, so a row that cuts the note loses the detail
+  first, e.g. `agent detached by a daemon restart — t to Replace or Wait (last: working, 3m ago, 4 procs)`;
+  `switchboardproto.DetachedDetail`. The live row says how long ago; a note frozen when built (notification, halt
+  and hold notes) is dated and zoned, `Dec 2 10:42 UTC` (`StampedAt`). A close's hold note keeps its short text with
+  the detail last: `agent detached; t → Replace frees it; clear retries stopped (last: working, Dec 2 10:42 UTC, 4
+  procs)`.)*
 - **No PID-1/subreaper refusal** of first binds (T045/T046 as written otherwise). *(SWI-26 added the shared
   rate-limited `ListStatuses` for probe pre-checks and `runtimeMu` gating of `sbx mcp load/unload` and `sbx ports`;
   see research.md R14, Amendment.)*

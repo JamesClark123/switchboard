@@ -2010,7 +2010,7 @@ func TestOrphanSetupRestart(t *testing.T) {
 		sb.Agent.AgentCheck = &pb.AgentCheck{State: pb.AgentCheck_STATE_DETACHED, LastStatus: pb.AgentStatus_AGENT_STATUS_IDLE}
 	})
 	r := waitStep(t, env, o, run.GetId(), 1, pb.StepStatus_STEP_STATUS_HALTED)
-	if r.GetStepNote() != orphanNote+" (last: idle)"+orphanSetupTail || r.GetStepSentBeforeRestart() {
+	if r.GetStepNote() != orphanNote+orphanSetupTail+" (last: idle)" || r.GetStepSentBeforeRestart() {
 		t.Fatalf("restart halt = %+v", r)
 	}
 	if _, err := env.svc.ResolveRunStep(o.GetId(), run.GetId(), 1, pb.StepResolution_STEP_RESOLUTION_SKIP); err == nil || !strings.Contains(err.Error(), "restart setup with R") {
@@ -3131,6 +3131,25 @@ func TestDetachedHoldNoteKeepsItsDetailLast(t *testing.T) {
 	}
 	if len(head) > 90 {
 		t.Errorf("%q is %d columns: the row cuts its note at 90", head, len(head))
+	}
+}
+
+// The restart-halt note keeps R's hint ahead of the detail, so the Jobs row,
+// which cuts a halted run's note at 60 columns (TUI runStepDetail), still
+// shows it however long the detail is.
+func TestRestartHaltNoteKeepsItsDetailLast(t *testing.T) {
+	sb := &pb.Sandbox{Agent: &pb.AgentSession{AgentCheck: &pb.AgentCheck{
+		State:      pb.AgentCheck_STATE_DETACHED,
+		LastStatus: pb.AgentStatus_AGENT_STATUS_NEEDS_INPUT,
+		LastSeenAt: timestamppb.New(time.Date(2026, 1, 2, 15, 4, 0, 0, time.UTC)),
+		Processes:  4,
+	}}}
+	note := orphanSetupNote(sb)
+	if !strings.HasPrefix(note, orphanNote+orphanSetupTail+" (last: waiting for input, Jan 2 ") || !strings.HasSuffix(note, ", 4 procs)") {
+		t.Errorf("note = %q", note)
+	}
+	if cut := []rune(note)[:60]; !strings.Contains(string(cut), "R restarts setup") {
+		t.Errorf("a 60-column cut %q loses R's hint", string(cut))
 	}
 }
 

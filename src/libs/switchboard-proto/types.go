@@ -271,17 +271,22 @@ func DecodeOptionValue(s string) (any, error) {
 
 // DetachedDetail is the detail every detached-agent note carries after its
 // fixed prefix (SWI-25 A6): the agent's last known state, when it was last
-// seen, and its live process count when known, e.g. " (last: working, 10:42,
+// seen, and its live process count when known, e.g. " (last: working, 3m ago,
 // 4 procs)". The time is relative to now ("3m ago") for a note rendered live,
-// or the clock time when now is zero for one that is persisted or emitted once
-// (a notification, a run's halt note). Only a DETACHED check has a detail.
+// or StampedAt's dated, zoned clock time when now is zero, for one that is
+// persisted or emitted once (a notification, a run's halt note). Only a
+// DETACHED check has a detail.
 func DetachedDetail(check *pb.AgentCheck, now time.Time) string {
 	if check.GetState() != pb.AgentCheck_STATE_DETACHED {
 		return ""
 	}
 	parts := []string{"last: " + LastStateLabel(check.GetLastStatus())}
 	if ts := check.GetLastSeenAt(); ts != nil {
-		parts = append(parts, SeenAt(ts.AsTime(), now))
+		if now.IsZero() {
+			parts = append(parts, StampedAt(ts.AsTime()))
+		} else {
+			parts = append(parts, SeenAt(ts.AsTime(), now))
+		}
 	}
 	switch n := check.GetProcesses(); {
 	case n == 1:
@@ -317,6 +322,13 @@ func LastStateLabel(s pb.AgentStatus) string {
 		return "unknown state"
 	}
 }
+
+// StampedAt is when an agent was last seen, for a note whose text is frozen
+// when it is built (a notification, a run's halt or hold note): always dated
+// and with the zone, "Dec 2 10:42 UTC", since the daemon that builds it may
+// run in another zone than the TUI that shows it, and the note may be read on
+// another day (a replayed notification).
+func StampedAt(t time.Time) string { return t.Local().Format("Jan 2 15:04 MST") }
 
 // SeenAt is when an agent was last seen: the clock time (local) when now is
 // zero, with the date unless it is today's; otherwise relative to now within a

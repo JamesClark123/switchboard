@@ -166,7 +166,8 @@ func TestStepAndDetachedNotifications(t *testing.T) {
 
 // A start-up "agents detached" notice (SWI-25 A2) has no sandbox row: enter
 // opens the one orchestrator's Workers view, a picker when the workers span
-// several, or the list on the first sandbox when none is a worker.
+// several or plain sandboxes are among them (its last choice the list), or the
+// list on the first sandbox when none is a worker.
 func TestDetachedAtStartNoticeRoutesToWorkers(t *testing.T) {
 	d := &fakeDaemon{orchestrators: []*pb.OrchestratorSummary{orchSummary("o-a", "alpha-bot"), orchSummary("o-b", "beta-bot")}}
 	d.orchDetail = &pb.OrchestratorDetail{Summary: d.orchestrators[0]}
@@ -205,10 +206,11 @@ func TestDetachedAtStartNoticeRoutesToWorkers(t *testing.T) {
 	out, _ = m.enterNotifications()
 	m = out.(Model)
 	m, _ = update(m, tea.KeyMsg{Type: tea.KeyEnter}) // newest first: n-2 is selected
-	if m.screen != screenDetachedPick || len(m.detachedPick.choices) != 2 {
-		t.Fatalf("two orchestrators: screen %v choices %d", m.screen, len(m.detachedPick.choices))
+	if m.screen != screenDetachedPick || len(m.detachedPick.choices) != 3 || !m.detachedPick.choices[2].plain {
+		t.Fatalf("two orchestrators and a plain sandbox: screen %v choices %+v", m.screen, m.detachedPick.choices)
 	}
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "alpha-bot") || !strings.Contains(v, "beta-bot") || !strings.Contains(v, "1 worker") || !strings.Contains(v, "Review which?") {
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "alpha-bot") || !strings.Contains(v, "beta-bot") || !strings.Contains(v, "1 worker") ||
+		!strings.Contains(v, "sandbox list") || !strings.Contains(v, "1 sandbox") || !strings.Contains(v, "Some are workers, some plain sandboxes. Review which?") {
 		t.Errorf("picker:\n%s", v)
 	}
 	m, _ = update(m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -221,6 +223,27 @@ func TestDetachedAtStartNoticeRoutesToWorkers(t *testing.T) {
 	m = feed(m, cmd)
 	if m.screen != screenOrchDetail || m.orchDetail.id != "o-b" || m.orchDetail.view != viewWorkers {
 		t.Fatalf("picked: screen %v detail %q view %v", m.screen, m.orchDetail.id, m.orchDetail.view)
+	}
+
+	// One orchestrator's workers and a plain sandbox: the picker still comes
+	// first, so the plain one can be reached; its choice opens the list on it.
+	mixed := &pb.NotificationEvent{Id: "n-5", Kind: pb.NotificationKind_NOTIFICATION_KIND_AGENTS_DETACHED_AT_START, Message: "3 agents detached",
+		Affected: []*pb.NotificationEvent_AffectedSandbox{
+			{SandboxId: "sa", OrchestratorId: "o-a", OrchestratorName: "alpha-bot", OrchestratorHostId: host},
+			{SandboxId: "sb", OrchestratorId: "o-a", OrchestratorName: "alpha-bot", OrchestratorHostId: host},
+			{SandboxId: "plain"},
+		}}
+	m, _ = update(m, eventMsg{ev: &pb.Event{Event: &pb.Event_Notification{Notification: mixed}}})
+	out, _ = m.enterNotifications()
+	m = out.(Model)
+	m, _ = update(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.screen != screenDetachedPick || len(m.detachedPick.choices) != 2 || m.detachedPick.choices[0].count != 2 || m.detachedPick.choices[1].count != 1 {
+		t.Fatalf("mixed: screen %v choices %+v", m.screen, m.detachedPick.choices)
+	}
+	m, _ = update(m, press("j"))
+	m, _ = update(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.screen != screenList || m.actionable().GetId() != "plain" {
+		t.Errorf("mixed, sandbox list: screen %v selected %q", m.screen, m.actionable().GetId())
 	}
 
 	// No worker among them: the list, on the first sandbox.

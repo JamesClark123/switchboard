@@ -282,7 +282,7 @@ func TestOrphanNoteDetail(t *testing.T) {
 	sb := detachedSandbox("p1", pb.AgentStatus_AGENT_STATUS_WORKING, false)
 	sb.Agent.AgentCheck.Processes = 4
 	note, surfaced := orphanNote(sb)
-	if !surfaced || note != detachedRefusal+" (last: working, Oct 28 10:42, 4 procs) — t to Replace or Wait" {
+	if !surfaced || note != detachedRefusal+" — t to Replace or Wait (last: working, Oct 28 10:42, 4 procs)" {
 		t.Errorf("row note = %q (surfaced %v)", note, surfaced)
 	}
 	if !isRestartHalt(&pb.Run{Steps: []*pb.RunStep{{}}, StepStatus: pb.StepStatus_STEP_STATUS_HALTED, StepNote: note}) {
@@ -290,7 +290,7 @@ func TestOrphanNoteDetail(t *testing.T) {
 	}
 	sb.Agent.AgentCheck.LastSeenAt = nil
 	sb.Agent.AgentCheck.Processes = 0
-	if note, _ := orphanNote(sb); note != detachedRefusal+" (last: working) — t to Replace or Wait" {
+	if note, _ := orphanNote(sb); note != detachedRefusal+" — t to Replace or Wait (last: working)" {
 		t.Errorf("bare row note = %q", note)
 	}
 }
@@ -341,7 +341,17 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 	}
 	m, _ = update(m, press("R"))
 	m, cmd = update(m, press("y"))
+	// While it runs the view says so, and a second R sends nothing.
+	if m.orchDetail.status != "replacing 2 detached agents…" || m.bulkReplace.n != 2 {
+		t.Errorf("running: status %q flight %+v", m.orchDetail.status, m.bulkReplace)
+	}
+	if m2, again := update(m, press("R")); again != nil || m2.screen != screenOrchDetail || !strings.Contains(m2.orchDetail.status, "wait for its summary") {
+		t.Errorf("R while running: screen %v status %q", m2.screen, m2.orchDetail.status)
+	}
 	m, cmd = update(m, runCmd(cmd))
+	if m.bulkReplace.n != 0 {
+		t.Errorf("the summary ends the flight: %+v", m.bulkReplace)
+	}
 	if len(a.bulkReplaced) != 1 || strings.Join(a.bulkReplaced[0], ",") != "w-idle,w-busy" {
 		t.Fatalf("calls = %v", a.bulkReplaced)
 	}
@@ -355,6 +365,14 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 	m, _ = update(m, runCmd(cmd))
 	if !strings.Contains(m.orchDetail.status, "replaced 0 · not reached: ") || !strings.Contains(m.orchDetail.status, "boom") {
 		t.Errorf("unreached summary %q", m.orchDetail.status)
+	}
+	// A summary for another orchestrator than the open detail's goes on the
+	// status line, named, and leaves this view's line alone.
+	before := m.orchDetail.status
+	m, cmd = update(m, detachedReplacedMsg{orch: bulkReplaceFlight{host: m.orchDetail.host, id: "o-b", name: "beta-bot", n: 1},
+		outcomes: []*pb.ReplaceDetachedAgentResponse_Outcome{{DisplayName: "x", Result: pb.ReplaceDetachedAgentResponse_RESULT_REPLACED}}})
+	if m.status != "bulk Replace on beta-bot: replaced 1" || m.orchDetail.status != before || cmd != nil {
+		t.Errorf("other orchestrator: status %q, detail %q (reload %v)", m.status, m.orchDetail.status, cmd != nil)
 	}
 	if got := replaceSummary(detachedReplacedMsg{outcomes: []*pb.ReplaceDetachedAgentResponse_Outcome{
 		{SandboxId: "abcdefghijkl", Result: pb.ReplaceDetachedAgentResponse_RESULT_ERROR, Error: "stop the detached agent: exit 1"},

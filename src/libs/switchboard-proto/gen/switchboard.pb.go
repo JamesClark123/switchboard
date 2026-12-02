@@ -5712,8 +5712,10 @@ func (x *AgentInput) GetRepaint() bool {
 }
 
 // SWI-25 A1: bulk Replace (ReplaceDetachedAgent). Either the sandboxes to
-// replace, or all_idle for every sandbox on this host whose check says
-// DETACHED and whose controller has no run.
+// replace, or all_idle for every worker on this host whose check says DETACHED
+// and whose controller has no run. "Idle" means the worker has no run, not
+// that its agent was last seen idle; a sandbox with no controller (the
+// developer's own) is never included by all_idle, only when named.
 type ReplaceDetachedAgentRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SandboxIds    []string               `protobuf:"bytes,1,rep,name=sandbox_ids,json=sandboxIds,proto3" json:"sandbox_ids,omitempty"`

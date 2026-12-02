@@ -386,6 +386,9 @@ type Model struct {
 	// --- feature 009: the orchestrator rows and the open detail ---
 	orch       orchState
 	orchDetail orchDetailState
+	// bulkReplace is the Workers view's bulk Replace in flight (n == 0: none),
+	// on the model so it outlives the detail it was sent from (SWI-25 A1).
+	bulkReplace bulkReplaceFlight
 	// orchFires are the Enqueue now calls in flight, by orchestrator (target key) ->
 	// the call's token. On the model (a shared map) so the guard holds across every
 	// tab and surface, and across leaving and re-entering the screen (research R9).

@@ -340,12 +340,13 @@ func agentCheck(sb *pb.Sandbox) pb.AgentCheck_State {
 // the run's note meanwhile (SWI-25 A3).
 func checkFailing(sb *pb.Sandbox) bool { return agentCheck(sb) == pb.AgentCheck_STATE_CHECK_FAILED }
 
-// orphanSetupNote is the restart-halt note (SWI-25 A6): orphanNote, the agent's
-// last state, time and process count from the sandbox's check
-// (swb.DetachedDetail), then what R does. restartHalt and the TUI prefix-match
-// on orphanNote.
+// orphanSetupNote is the restart-halt note (SWI-25 A6): orphanNote, what R
+// does, then the agent's last state, time and process count from the
+// sandbox's check (swb.DetachedDetail). The detail goes last, as in the hold
+// note, so a Jobs row cut short loses it before the R hint. restartHalt and
+// the TUI prefix-match on orphanNote.
 func orphanSetupNote(sb *pb.Sandbox) string {
-	return orphanNote + swb.DetachedDetail(sb.GetAgent().GetAgentCheck(), time.Time{}) + orphanSetupTail
+	return orphanNote + orphanSetupTail + swb.DetachedDetail(sb.GetAgent().GetAgentCheck(), time.Time{})
 }
 
 // canType reports whether a sandbox's agent can be typed into: running, not

@@ -271,23 +271,29 @@ func TestTeardownOnCreatingMarksUnknown(t *testing.T) {
 // no other.
 func TestReplaceDetachedAgentBulk(t *testing.T) {
 	o := newOrphanServer(t)
-	put := func(id string, run *pb.WorkerRun) {
-		sb := &pb.Sandbox{Id: id, DisplayName: "name-" + id, ContainerRef: id, State: pb.SandboxState_SANDBOX_STATE_RUNNING, Agent: &pb.AgentSession{Status: pb.AgentStatus_AGENT_STATUS_IDLE}}
-		if run != nil {
+	put := func(id, name string, worker bool, run *pb.WorkerRun) {
+		ref := id
+		if id == o.id {
+			ref = name
+		}
+		sb := &pb.Sandbox{Id: id, DisplayName: name, ContainerRef: ref, State: pb.SandboxState_SANDBOX_STATE_RUNNING, Agent: &pb.AgentSession{Status: pb.AgentStatus_AGENT_STATUS_IDLE}}
+		if worker {
 			sb.Controller = &pb.SandboxController{OrchestratorId: "orch", Run: run}
 		}
 		if err := o.reg.Put(sb); err != nil {
 			t.Fatal(err)
 		}
 		o.run.mu.Lock()
-		o.run.running[id] = true
+		o.run.running[ref] = true
 		o.run.mu.Unlock()
 	}
-	put("busy", nil)
-	put("with-run", &pb.WorkerRun{Id: "run-1"})
-	put("clear", nil)
+	put(o.id, "w", true, nil) // the fixture's sandbox, made a worker
+	put("busy", "name-busy", true, nil)
+	put("with-run", "name-with-run", true, &pb.WorkerRun{Id: "run-1"})
+	put("clear", "name-clear", true, nil)
+	put("plain", "name-plain", false, nil) // the developer's own sandbox: no controller
 	o.run.setAnswer(orphanAlive)
-	for _, id := range []string{o.id, "busy", "with-run"} {
+	for _, id := range []string{o.id, "busy", "with-run", "plain"} {
 		o.mgr.MarkAgentUnknown(id)
 		o.mgr.RecheckOrphan(id)
 	}
@@ -296,7 +302,8 @@ func TestReplaceDetachedAgentBulk(t *testing.T) {
 		return sb.GetAgent().GetAgentCheck().GetState()
 	}
 	waitCond(t, func() bool {
-		return state(o.id) == pb.AgentCheck_STATE_DETACHED && state("busy") == pb.AgentCheck_STATE_DETACHED && state("with-run") == pb.AgentCheck_STATE_DETACHED
+		return state(o.id) == pb.AgentCheck_STATE_DETACHED && state("busy") == pb.AgentCheck_STATE_DETACHED && state("with-run") == pb.AgentCheck_STATE_DETACHED &&
+			state("plain") == pb.AgentCheck_STATE_DETACHED
 	})
 	unlock, ok := o.mgr.TryLockRuntime("busy", "stopping")
 	if !ok {
@@ -306,7 +313,8 @@ func TestReplaceDetachedAgentBulk(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// All idle: w (o.id) and busy; with-run holds a run, clear is clear.
+	// All idle: the workers w (o.id) and busy; with-run holds a run, clear is
+	// clear, and plain is no worker (its agent may be mid-turn: only `t`).
 	resp, err := o.client.ReplaceDetachedAgent(ctx, &pb.ReplaceDetachedAgentRequest{AllIdle: true})
 	if err != nil {
 		t.Fatal(err)
@@ -320,8 +328,8 @@ func TestReplaceDetachedAgentBulk(t *testing.T) {
 		t.Fatalf("all idle = %v", resp.GetOutcomes())
 	}
 	waitCond(t, func() bool { return o.spawned.Load() == 1 && state(o.id) == pb.AgentCheck_STATE_CLEAR })
-	if o.run.reaps != 1 || state("busy") != pb.AgentCheck_STATE_DETACHED {
-		t.Errorf("reaps %d, busy %v", o.run.reaps, state("busy"))
+	if o.run.reaps != 1 || state("busy") != pb.AgentCheck_STATE_DETACHED || state("plain") != pb.AgentCheck_STATE_DETACHED {
+		t.Errorf("reaps %d, busy %v, plain %v", o.run.reaps, state("busy"), state("plain"))
 	}
 	// Named: a worker with a run and a clear sandbox are skipped and left alone;
 	// an unknown id is an error; duplicates collapse.

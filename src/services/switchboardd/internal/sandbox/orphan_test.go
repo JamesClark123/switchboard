@@ -1401,7 +1401,7 @@ func TestOrphansAtStartSingleOrphanNotifiesItself(t *testing.T) {
 	e.waitState(t, "one", pb.AgentCheck_STATE_DETACHED)
 	e.waitState(t, "gone", pb.AgentCheck_STATE_CLEAR)
 	waitUntil(t, func() bool { return e.notes.n() == 1 })
-	if e.notes.n() != 1 || !strings.HasPrefix(e.notes.msgs[0], "one NOTIFICATION_KIND_AGENT_DETACHED "+detachedPrefix+" (last: working") || !strings.HasSuffix(e.notes.msgs[0], "— t to Replace or Wait (run r1)") {
+	if e.notes.n() != 1 || !strings.HasPrefix(e.notes.msgs[0], "one NOTIFICATION_KIND_AGENT_DETACHED "+detachedPrefix+" — t to Replace or Wait (run r1) (last: working, ") || !strings.HasSuffix(e.notes.msgs[0], "1 proc)") {
 		t.Fatalf("notifications %v", e.notes.msgs)
 	}
 	// After start-up: its own notice. (The shared listing the start-up check

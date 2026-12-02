@@ -11,9 +11,10 @@ import (
 // AGENTS_DETACHED_AT_START notification listing them with their orchestrators,
 // instead of one AGENT_DETACHED each. It has no sandbox row of its own: enter
 // on it opens the orchestrator's Workers view, where each worker's row carries
-// its note and `R` replaces every idle detached one; when the workers span
-// several orchestrators a picker comes first; plain sandboxes alone go to the
-// list.
+// its note and `R` replaces every idle detached one. When the workers span
+// several orchestrators, or plain sandboxes (no orchestrator) are among them,
+// a picker comes first, its last choice the sandbox list for the plain ones;
+// plain sandboxes alone go straight to the list.
 
 // detachedPickState is the orchestrator picker enter opens on such a notice.
 type detachedPickState struct {
@@ -22,10 +23,14 @@ type detachedPickState struct {
 	cursor  int
 }
 
-// detachedOrch is one orchestrator a notice's workers belong to.
+// detachedOrch is one orchestrator a notice's workers belong to, or (plain)
+// the notice's sandboxes that no orchestrator controls.
 type detachedOrch struct {
 	id, name, hostID string
-	count            int // its affected workers
+	count            int // its affected workers (plain: sandboxes)
+	// plain is the sandbox-list choice: first is the sandbox it selects.
+	plain bool
+	first string
 }
 
 // isHostNotice reports a notification with no sandbox row of its own.
@@ -64,24 +69,59 @@ func detachedOrchestrators(n *pb.NotificationEvent) []detachedOrch {
 	return out
 }
 
-// reviewDetached is enter on the notice: the Workers view of the one
-// orchestrator, a picker over several, or the list on the first sandbox when
-// none of the affected is a worker.
-func (m Model) reviewDetached(n *pb.NotificationEvent) (tea.Model, tea.Cmd) {
-	orchs := detachedOrchestrators(n)
-	switch len(orchs) {
-	case 0:
-		if a := n.GetAffected(); len(a) > 0 {
-			selectByID(&m.list, a[0].GetSandboxId())
+// plainDetached is the notice's sandbox-list choice: its sandboxes that no
+// orchestrator controls (ok false when there are none).
+func plainDetached(n *pb.NotificationEvent) (detachedOrch, bool) {
+	c := detachedOrch{plain: true, name: "sandbox list"}
+	for _, a := range n.GetAffected() {
+		if a.GetOrchestratorId() != "" {
+			continue
 		}
-		m.screen = screenList
-		return m, nil
-	case 1:
-		return m.openDetachedWorkers(orchs[0])
+		if c.count == 0 {
+			c.first = a.GetSandboxId()
+		}
+		c.count++
 	}
-	m.detachedPick = detachedPickState{n: n, choices: orchs}
+	return c, c.count > 0
+}
+
+// reviewDetached is enter on the notice: the Workers view of the one
+// orchestrator, the list on the first sandbox when none of the affected is a
+// worker, or a picker over the orchestrators and, when plain sandboxes are
+// among them, the list (whose rows carry their notes: `R` covers workers only,
+// so they'd be unreachable from the Workers view).
+func (m Model) reviewDetached(n *pb.NotificationEvent) (tea.Model, tea.Cmd) {
+	choices := detachedOrchestrators(n)
+	plain, hasPlain := plainDetached(n)
+	switch {
+	case len(choices) == 0:
+		return m.openDetachedList(plain)
+	case len(choices) == 1 && !hasPlain:
+		return m.openDetachedWorkers(choices[0])
+	}
+	if hasPlain {
+		choices = append(choices, plain)
+	}
+	m.detachedPick = detachedPickState{n: n, choices: choices}
 	m.screen = screenDetachedPick
 	return m, nil
+}
+
+// openDetachedList opens the sandbox list on the first plain sandbox.
+func (m Model) openDetachedList(c detachedOrch) (tea.Model, tea.Cmd) {
+	if c.first != "" {
+		selectByID(&m.list, c.first)
+	}
+	m.screen = screenList
+	return m, nil
+}
+
+// openDetachedChoice opens a picker choice.
+func (m Model) openDetachedChoice(c detachedOrch) (tea.Model, tea.Cmd) {
+	if c.plain {
+		return m.openDetachedList(c)
+	}
+	return m.openDetachedWorkers(c)
 }
 
 // openDetachedWorkers opens an orchestrator's detail on its Workers view. The
@@ -101,7 +141,7 @@ func (m Model) openDetachedWorkers(o detachedOrch) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) detachedPickHelp() helpBindings {
-	return helpBindings{hkey("↑/↓", "move"), hkey("enter", "open workers"), hkey("esc", "back")}
+	return helpBindings{hkey("↑/↓", "move"), hkey("enter", "open"), hkey("esc", "back")}
 }
 
 func (m Model) updateDetachedPickKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -122,23 +162,32 @@ func (m Model) updateDetachedPickKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(p.choices) == 0 {
 			return m, nil
 		}
-		return m.openDetachedWorkers(p.choices[p.cursor])
+		return m.openDetachedChoice(p.choices[p.cursor])
 	}
 	return m, nil
 }
 
-// detachedPickModal lists the notice's orchestrators with their worker counts.
+// detachedPickModal lists the notice's orchestrators with their worker counts,
+// and the sandbox list with its count of plain sandboxes.
 func (m Model) detachedPickModal() string {
 	p := m.detachedPick
-	rows := []string{sectionStyle.Render(sanitizeLine(p.n.GetMessage(), 60)), dimStyle.Render("Their workers span several orchestrators. Review which?"), ""}
+	lead := "Their workers span several orchestrators. Review which?"
+	if n := len(p.choices); n > 0 && p.choices[n-1].plain {
+		lead = "Some are workers, some plain sandboxes. Review which?"
+	}
+	rows := []string{sectionStyle.Render(sanitizeLine(p.n.GetMessage(), 60)), dimStyle.Render(lead), ""}
 	for i, o := range p.choices {
-		label := fitCol(sanitizeLine(o.name, 24), 24) + dimStyle.Render("  "+plural(o.count, "worker", "workers"))
+		count := plural(o.count, "worker", "workers")
+		if o.plain {
+			count = plural(o.count, "sandbox", "sandboxes")
+		}
+		label := fitCol(sanitizeLine(o.name, 24), 24) + dimStyle.Render("  "+count)
 		if i == p.cursor {
 			rows = append(rows, cursorBarStyle.Render("> ")+selectedStyle.Render(label))
 		} else {
 			rows = append(rows, "  "+label)
 		}
 	}
-	rows = append(rows, "", helpStyle.Render("↑/↓ move · enter open workers · esc back"))
+	rows = append(rows, "", helpStyle.Render("↑/↓ move · enter open · esc back"))
 	return modalStyle.Width(m.modalInnerWidth()).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }

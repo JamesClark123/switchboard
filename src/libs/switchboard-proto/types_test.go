@@ -152,12 +152,15 @@ func TestSequenceLabels(t *testing.T) {
 func TestDetachedDetail(t *testing.T) {
 	seen := time.Date(2026, 10, 28, 10, 42, 0, 0, time.Local)
 	check := &pb.AgentCheck{State: pb.AgentCheck_STATE_DETACHED, LastStatus: pb.AgentStatus_AGENT_STATUS_WORKING, LastSeenAt: timestamppb.New(seen), Processes: 4}
-	if got := DetachedDetail(check, time.Time{}); got != " (last: working, Oct 28 10:42, 4 procs)" {
+	zone := seen.Format("MST")
+	if got := DetachedDetail(check, time.Time{}); got != " (last: working, Oct 28 10:42 "+zone+", 4 procs)" {
 		t.Errorf("persisted, another day = %q", got)
 	}
+	// A persisted note is frozen when it is built: dated and zoned even today,
+	// since it may be read on another day or in another zone.
 	today := time.Now().Truncate(time.Minute)
 	check.LastSeenAt = timestamppb.New(today)
-	if got := DetachedDetail(check, time.Time{}); got != " (last: working, "+today.Local().Format("15:04")+", 4 procs)" {
+	if got := DetachedDetail(check, time.Time{}); got != " (last: working, "+today.Local().Format("Jan 2 15:04 MST")+", 4 procs)" {
 		t.Errorf("persisted, today = %q", got)
 	}
 	check.LastSeenAt = timestamppb.New(seen)

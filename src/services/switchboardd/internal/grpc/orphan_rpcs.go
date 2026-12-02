@@ -25,8 +25,8 @@ const replaceConcurrency = swb.BulkReplaceConcurrency
 const CapabilityReplaceDetached = "replace-detached"
 
 // ReplaceDetachedAgent is the developer's bulk Replace (SWI-25 A1; `R` on the
-// Workers view): for each named sandbox, or every idle detached one on this
-// host, the detached agent is stopped (sandbox.Manager.ReapOrphan, the same
+// Workers view): for each named sandbox, or every idle detached worker on
+// this host (all_idle: a controlled sandbox with no run, Manager.IdleDetached), the detached agent is stopped (sandbox.Manager.ReapOrphan, the same
 // stop as `t` → Replace) and a fresh agent started the way AttachAgent's
 // replace path does, through the terminal registry. Each sandbox gets an
 // outcome; a refusal or failure on one stops no other. A worker with a run is

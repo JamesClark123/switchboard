@@ -68,11 +68,16 @@ const replacedNote = "agent replaced by the developer after a daemon restart"
 // orchestrator/sequence.go, T/run_steps.go), so only a suffix is ever added.
 const detachedPrefix = "agent detached by a daemon restart"
 
-// detachedNote is the AGENT_DETACHED notification: the prefix, the agent's
-// last state, time and process count (SWI-25 A6, swb.DetachedDetail), and
-// what to do.
-func detachedNote(check *pb.AgentCheck) string {
-	return detachedPrefix + swb.DetachedDetail(check, time.Time{}) + " — t to Replace or Wait"
+// detachedNote is the AGENT_DETACHED notification: the prefix, what to do,
+// the worker's run when it has one, then the agent's last state, time and
+// process count (SWI-25 A6, swb.DetachedDetail). The detail goes last so a row
+// cut short loses it before the action.
+func detachedNote(check *pb.AgentCheck, runID string) string {
+	msg := detachedPrefix + " — t to Replace or Wait"
+	if runID != "" {
+		msg += " (run " + runID + ")"
+	}
+	return msg + swb.DetachedDetail(check, time.Time{})
 }
 
 // ReapMode is how ReapOrphan finishes: a Replace writes EXITED (and fails an
@@ -764,13 +769,10 @@ func (o *orphans) alive(id string, epoch uint64, res agent.ProbeResult) {
 	}
 	log.Printf("[info] sandbox %s: agent of generation %d detached by a daemon restart (%d processes)", id, gen, len(res.Procs))
 	if d.Notify != nil {
-		msg := detachedNote(o.check(id))
 		if out == nil {
 			out = sb
 		}
-		if run := out.GetController().GetRun(); run != nil {
-			msg += " (run " + run.GetId() + ")"
-		}
+		msg := detachedNote(o.check(id), out.GetController().GetRun().GetId())
 		if o.batchTake(id, msg, affectedSandbox(out)) {
 			return // notified with the start-up batch
 		}
@@ -1188,17 +1190,20 @@ func (m *Manager) ApplyCheckNote(s *pb.Sandbox) {
 	m.orphans.noteOverlay(s.GetId(), s, s.GetAgent().GetAgentCheck())
 }
 
-// IdleDetached lists the sandboxes with an orphan record (DETACHED) whose
+// IdleDetached lists the workers with an orphan record (DETACHED) whose
 // controller has no run, sorted: the candidates of a bulk Replace (SWI-25 A1,
-// ReplaceDetachedAgent with all_idle). Unknown and failing checks are not
-// detached agents and are left out.
+// ReplaceDetachedAgent with all_idle). "Idle" means the worker has no run, not
+// that its agent was last seen idle. A sandbox with no controller (the
+// developer's own) is left out: its agent may be mid-turn, so its Replace
+// stays the per-sandbox `t` dialog. Unknown and failing checks are not
+// detached agents and are left out too.
 func (m *Manager) IdleDetached() []string {
 	var ids []string
 	for _, id := range m.orphans.pendingIDs() {
 		if m.orphans.check(id).GetState() != pb.AgentCheck_STATE_DETACHED {
 			continue
 		}
-		if sb, err := m.store.Get(id); err == nil && sb.GetController().GetRun() == nil {
+		if sb, err := m.store.Get(id); err == nil && sb.GetController() != nil && sb.GetController().GetRun() == nil {
 			ids = append(ids, id)
 		}
 	}

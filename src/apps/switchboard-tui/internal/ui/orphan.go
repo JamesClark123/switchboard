@@ -247,14 +247,15 @@ func attachErrText(err error) string {
 // orphanNote is the sandbox row's note for its detached-agent check (empty when
 // clear), and whether it surfaces the row (contracts/jobs-ui.md). A detached
 // agent's note carries its last state, when it was last seen and its process
-// count (SWI-25 A6), after the prefix the restart-halt matchers rely on.
+// count (SWI-25 A6), after the prefix the restart-halt matchers rely on and
+// what to do, so a row cut short loses the detail before the action.
 func orphanNote(sb *pb.Sandbox) (string, bool) {
 	check := sb.GetAgent().GetAgentCheck()
 	switch check.GetState() {
 	case pb.AgentCheck_STATE_UNKNOWN:
 		return checkingRefusal + "…", false
 	case pb.AgentCheck_STATE_DETACHED:
-		return detachedRefusal + swb.DetachedDetail(check, time.Now()) + " — t to Replace or Wait", true
+		return detachedRefusal + " — t to Replace or Wait" + swb.DetachedDetail(check, time.Now()), true
 	case pb.AgentCheck_STATE_CHECK_FAILED:
 		return swb.CheckFailedNote(sanitizeLine(check.GetError(), 60)), true
 	}
@@ -271,10 +272,26 @@ type replaceTarget struct {
 }
 
 // detachedReplacedMsg is a bulk Replace's result: the outcomes the daemons
-// reported and the hosts whose call failed.
+// reported and the hosts whose call failed, for the orchestrator it was sent
+// from.
 type detachedReplacedMsg struct {
+	orch     bulkReplaceFlight
 	outcomes []*pb.ReplaceDetachedAgentResponse_Outcome
 	errs     []string
+}
+
+// bulkReplaceFlight is the bulk Replace in flight (Model.bulkReplace): the
+// orchestrator whose Workers view sent it, and how many agents it names. One
+// at a time: a second `R` while one runs would name the same workers, and its
+// "busy" summary could replace the first's.
+type bulkReplaceFlight struct {
+	host, id, name string
+	n              int
+}
+
+// bulkReplaceRunningText is the Workers view's line while a bulk Replace runs.
+func bulkReplaceRunningText(n int) string {
+	return "replacing " + plural(n, "detached agent", "detached agents") + "…"
 }
 
 // replaceDetachedWorkers is `R` on the Workers view: every worker of the open
@@ -285,6 +302,10 @@ type detachedReplacedMsg struct {
 // agent was last seen idle.
 func (m Model) replaceDetachedWorkers() (tea.Model, tea.Cmd) {
 	d := &m.orchDetail
+	if f := m.bulkReplace; f.n > 0 {
+		d.status = bulkReplaceRunningText(f.n) + " (" + sanitizeLine(f.name, 32) + ") — wait for its summary"
+		return m, nil
+	}
 	byHost := map[string]*replaceTarget{}
 	var hosts, names, tooOld, unreachable []string
 	allIdle := true
@@ -333,6 +354,7 @@ func (m Model) replaceDetachedWorkers() (tea.Model, tea.Cmd) {
 		targets = append(targets, *byHost[h])
 	}
 	d.status = ""
+	flight := bulkReplaceFlight{host: d.host, id: d.id, name: d.name, n: len(names)}
 	return m.enterConfirm(confirmState{
 		title:        fmt.Sprintf("Replace %s of %s?", plural(len(names), "detached agent", "detached agents"), sanitizeLine(d.name, 32)),
 		body:         replaceBody(names, tooOld, unreachable),
@@ -341,8 +363,37 @@ func (m Model) replaceDetachedWorkers() (tea.Model, tea.Cmd) {
 		acceptLabel:  "replace",
 		cancelLabel:  "wait",
 		enterCancels: !allIdle,
-		onConfirm:    replaceDetachedCmd(targets),
+		onAccept: func(m *Model) {
+			m.bulkReplace = flight
+			if m.orchDetail.host == flight.host && m.orchDetail.id == flight.id {
+				m.orchDetail.status = bulkReplaceRunningText(flight.n)
+			}
+		},
+		onConfirm: replaceDetachedCmd(flight, targets),
 	})
+}
+
+// bulkReplaceOffered reports whether the Workers view offers `R`: some listed
+// worker's own daemon can do a bulk Replace. `R` calls each worker's daemon,
+// not the orchestrator's, so the two can differ when the workers are on other
+// hosts; when none can, `R` (unlisted) still says why.
+func (m Model) bulkReplaceOffered() bool {
+	seen := map[string]bool{}
+	for _, w := range m.orchDetail.detail.GetWorkers() {
+		hid := w.GetHostId()
+		if seen[hid] {
+			continue
+		}
+		seen[hid] = true
+		entry, ok := m.entryForDaemonHostOrActive(hid)
+		if !ok {
+			continue
+		}
+		if od, err := m.connectedDaemon(entry); err == nil && od.HasCapability(capReplaceDetached) {
+			return true
+		}
+	}
+	return false
 }
 
 // capReplaceDetached is the DaemonInfo capability that advertises the bulk
@@ -364,7 +415,7 @@ func replaceBody(names, tooOld, unreachable []string) []string {
 
 // replaceDetachedCmd calls every daemon at once, each on a timeout sized to
 // its share, and gathers the outcomes in host order.
-func replaceDetachedCmd(targets []replaceTarget) tea.Cmd {
+func replaceDetachedCmd(orch bulkReplaceFlight, targets []replaceTarget) tea.Cmd {
 	return func() tea.Msg {
 		type reply struct {
 			out []*pb.ReplaceDetachedAgentResponse_Outcome
@@ -383,7 +434,7 @@ func replaceDetachedCmd(targets []replaceTarget) tea.Cmd {
 			}()
 		}
 		wg.Wait()
-		var msg detachedReplacedMsg
+		msg := detachedReplacedMsg{orch: orch}
 		for i, t := range targets {
 			if r := replies[i]; r.err != nil {
 				msg.errs = append(msg.errs, sanitizeLine(t.hostName, 24)+": "+sanitizeLine(r.err.Error(), 80))
@@ -395,11 +446,20 @@ func replaceDetachedCmd(targets []replaceTarget) tea.Cmd {
 	}
 }
 
-// applyDetachedReplaced puts the summary on the detail's line and reloads it.
+// applyDetachedReplaced ends the bulk Replace in flight and puts its summary
+// on the Workers view's line, reloading it, while that view still shows the
+// orchestrator it was sent from; anywhere else the summary goes on the status
+// line, named after its orchestrator.
 func (m Model) applyDetachedReplaced(msg detachedReplacedMsg) (tea.Model, tea.Cmd) {
-	m.orchDetail.status = replaceSummary(msg)
+	m.bulkReplace = bulkReplaceFlight{}
+	summary := replaceSummary(msg)
+	if m.orchDetail.host != msg.orch.host || m.orchDetail.id != msg.orch.id {
+		m.status = "bulk Replace on " + sanitizeLine(msg.orch.name, 32) + ": " + summary
+		return m, nil
+	}
+	m.orchDetail.status = summary
 	if m.screen != screenOrchDetail {
-		m.status = m.orchDetail.status
+		m.status = summary
 		return m, nil
 	}
 	return m, m.orchDetailLoadCmd()
