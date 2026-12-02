@@ -294,6 +294,13 @@ func bulkReplaceRunningText(n int) string {
 	return "replacing " + plural(n, "detached agent", "detached agents") + "…"
 }
 
+// bulkReplaceRefusal is `R`'s line while a bulk Replace is in flight. It is
+// stored on the open view, which may be another orchestrator's, so
+// applyDetachedReplaced clears it there when the flight ends.
+func bulkReplaceRefusal(f bulkReplaceFlight) string {
+	return bulkReplaceRunningText(f.n) + " (" + sanitizeLine(f.name, 32) + ") — wait for its summary"
+}
+
 // replaceDetachedWorkers is `R` on the Workers view: every worker of the open
 // orchestrator whose listed sandbox has a detached agent and no run is named
 // in a confirm, then replaced with one call per owning daemon
@@ -303,7 +310,7 @@ func bulkReplaceRunningText(n int) string {
 func (m Model) replaceDetachedWorkers() (tea.Model, tea.Cmd) {
 	d := &m.orchDetail
 	if f := m.bulkReplace; f.n > 0 {
-		d.status = bulkReplaceRunningText(f.n) + " (" + sanitizeLine(f.name, 32) + ") — wait for its summary"
+		d.status = bulkReplaceRefusal(f)
 		return m, nil
 	}
 	byHost := map[string]*replaceTarget{}
@@ -464,6 +471,11 @@ func (m Model) applyDetachedReplaced(msg detachedReplacedMsg) (tea.Model, tea.Cm
 	m.bulkReplace = bulkReplaceFlight{}
 	summary := replaceSummary(msg)
 	if m.orchDetail.host != msg.orch.host || m.orchDetail.id != msg.orch.id {
+		// An `R` refused here during the flight left its "replacing…" line on
+		// this view; the flight is over, so it would now contradict the summary.
+		if m.orchDetail.status == bulkReplaceRefusal(msg.orch) {
+			m.orchDetail.status = ""
+		}
 		m.status = "bulk Replace on " + sanitizeLine(msg.orch.name, 32) + ": " + summary
 		return m, nil
 	}

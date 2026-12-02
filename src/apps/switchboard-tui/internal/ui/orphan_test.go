@@ -399,6 +399,19 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 	if m.status != "bulk Replace on beta-bot: replaced 1" || m.orchDetail.status != before || cmd != nil {
 		t.Errorf("other orchestrator: status %q, detail %q (reload %v)", m.status, m.orchDetail.status, cmd != nil)
 	}
+	// An R refused on this view while another orchestrator's bulk Replace
+	// runs leaves no "replacing…" line once that one's summary lands.
+	beta := bulkReplaceFlight{host: m.orchDetail.host, id: "o-b", name: "beta-bot", n: 2}
+	m.bulkReplace = beta
+	m, cmd = update(m, press("R"))
+	if cmd != nil || m.orchDetailStatus() != "replacing 2 detached agents… (beta-bot) — wait for its summary" {
+		t.Errorf("R during beta's flight: status %q", m.orchDetailStatus())
+	}
+	m, _ = update(m, detachedReplacedMsg{orch: beta,
+		outcomes: []*pb.ReplaceDetachedAgentResponse_Outcome{{DisplayName: "x", Result: pb.ReplaceDetachedAgentResponse_RESULT_REPLACED}}})
+	if got := m.orchDetailStatus(); strings.Contains(got, "replacing") || m.status != "bulk Replace on beta-bot: replaced 1" {
+		t.Errorf("after beta's summary: detail %q, status %q", got, m.status)
+	}
 	if got := replaceSummary(detachedReplacedMsg{outcomes: []*pb.ReplaceDetachedAgentResponse_Outcome{
 		{SandboxId: "abcdefghijkl", Result: pb.ReplaceDetachedAgentResponse_RESULT_ERROR, Error: "stop the detached agent: exit 1"},
 		{DisplayName: "w2", Result: pb.ReplaceDetachedAgentResponse_RESULT_SKIPPED_RUN}, {DisplayName: "w3", Result: pb.ReplaceDetachedAgentResponse_RESULT_SKIPPED_LIVE_SESSION},
