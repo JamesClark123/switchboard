@@ -342,11 +342,36 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 	m, _ = update(m, press("R"))
 	m, cmd = update(m, press("y"))
 	// While it runs the view says so, and a second R sends nothing.
-	if m.orchDetail.status != "replacing 2 detached agents…" || m.bulkReplace.n != 2 {
-		t.Errorf("running: status %q flight %+v", m.orchDetail.status, m.bulkReplace)
+	const running = "replacing 2 detached agents…"
+	if m.orchDetailStatus() != running || m.bulkReplace.n != 2 || !strings.Contains(ansi.Strip(m.View()), running) {
+		t.Errorf("running: status %q flight %+v", m.orchDetailStatus(), m.bulkReplace)
 	}
-	if m2, again := update(m, press("R")); again != nil || m2.screen != screenOrchDetail || !strings.Contains(m2.orchDetail.status, "wait for its summary") {
+	m2, again := update(m, press("R"))
+	if again != nil || m2.screen != screenOrchDetail || !strings.Contains(m2.orchDetail.status, "wait for its summary") {
 		t.Errorf("R while running: screen %v status %q", m2.screen, m2.orchDetail.status)
+	}
+	// The running line is derived, so it outlives esc, re-entry and another
+	// status write until the summary lands.
+	m2, _ = update(m2, press("esc"))
+	if m2.screen == screenOrchDetail {
+		t.Fatal("esc should leave the Workers view")
+	}
+	m2 = openDetail(t, m2)
+	if got := m2.orchDetailStatus(); got != running || !strings.Contains(ansi.Strip(m2.View()), running) {
+		t.Errorf("re-entered: status %q", got)
+	}
+	m2.orchDetail.status = "something else"
+	if got := m2.orchDetailStatus(); got != "something else" {
+		t.Errorf("a status write shows first: %q", got)
+	}
+	m2.orchDetail.status = ""
+	if got := m2.orchDetailStatus(); got != running {
+		t.Errorf("cleared status falls back to the running line: %q", got)
+	}
+	other := m2
+	other.orchDetail.id = "o-b"
+	if got := other.orchDetailStatus(); got != "" {
+		t.Errorf("another orchestrator's view shows no running line: %q", got)
 	}
 	m, cmd = update(m, runCmd(cmd))
 	if m.bulkReplace.n != 0 {

@@ -418,8 +418,8 @@ func (m Model) viewOrchDetail() string {
 	default:
 		lines = append(lines, m.renderOrchView()...)
 	}
-	if d.status != "" {
-		lines = append(lines, "", statusErrStyle.Render(sanitizeTerminalText(d.status)))
+	if st := m.orchDetailStatus(); st != "" {
+		lines = append(lines, "", statusErrStyle.Render(sanitizeTerminalText(st)))
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }

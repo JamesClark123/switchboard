@@ -26,12 +26,14 @@ const CapabilityReplaceDetached = "replace-detached"
 
 // ReplaceDetachedAgent is the developer's bulk Replace (SWI-25 A1; `R` on the
 // Workers view): for each named sandbox, or every idle detached worker on
-// this host (all_idle: a controlled sandbox with no run, Manager.IdleDetached), the detached agent is stopped (sandbox.Manager.ReapOrphan, the same
-// stop as `t` → Replace) and a fresh agent started the way AttachAgent's
-// replace path does, through the terminal registry. Each sandbox gets an
-// outcome; a refusal or failure on one stops no other. A worker with a run is
-// skipped (the run would fail: that Replace stays a per-sandbox decision), and
-// so is a sandbox whose daemon has a live agent session.
+// this host (all_idle: a controlled sandbox with no run,
+// Manager.IdleDetached), the detached agent is stopped
+// (sandbox.Manager.ReapOrphan, the same stop as `t` → Replace) and a fresh
+// agent started the way AttachAgent's replace path does, through the
+// terminal registry. Each sandbox gets an outcome; a refusal or failure on
+// one stops no other. A worker with a run is skipped (the run would fail:
+// that Replace stays a per-sandbox decision), and so is a sandbox whose
+// daemon has a live agent session.
 func (s *Server) ReplaceDetachedAgent(ctx context.Context, req *pb.ReplaceDetachedAgentRequest) (*pb.ReplaceDetachedAgentResponse, error) {
 	if s.mgr == nil {
 		return nil, status.Error(codes.Unavailable, "sandbox manager not configured")

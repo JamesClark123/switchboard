@@ -363,14 +363,24 @@ func (m Model) replaceDetachedWorkers() (tea.Model, tea.Cmd) {
 		acceptLabel:  "replace",
 		cancelLabel:  "wait",
 		enterCancels: !allIdle,
-		onAccept: func(m *Model) {
-			m.bulkReplace = flight
-			if m.orchDetail.host == flight.host && m.orchDetail.id == flight.id {
-				m.orchDetail.status = bulkReplaceRunningText(flight.n)
-			}
-		},
-		onConfirm: replaceDetachedCmd(flight, targets),
+		onAccept:     func(m *Model) { m.bulkReplace = flight },
+		onConfirm:    replaceDetachedCmd(flight, targets),
 	})
+}
+
+// orchDetailStatus is the Workers view's line as rendered: its status, or,
+// when it has none, the running text of a bulk Replace sent from this
+// orchestrator. Derived rather than stored, so the running line survives esc,
+// re-entry and other status writes until applyDetachedReplaced ends the flight.
+func (m Model) orchDetailStatus() string {
+	d := m.orchDetail
+	if d.status != "" {
+		return d.status
+	}
+	if f := m.bulkReplace; f.n > 0 && f.host == d.host && f.id == d.id {
+		return bulkReplaceRunningText(f.n)
+	}
+	return ""
 }
 
 // bulkReplaceOffered reports whether the Workers view offers `R`: some listed
