@@ -51,17 +51,6 @@ func ModelByID(id string) (Model, bool) {
 	return Model{}, false
 }
 
-// ModelByDisplay finds the catalog model with this display name, ignoring
-// case (a worker reads a step's expect lower-cased).
-func ModelByDisplay(name string) (Model, bool) {
-	for _, m := range Models {
-		if strings.EqualFold(m.Display, name) {
-			return m, true
-		}
-	}
-	return Model{}, false
-}
-
 // ModelNames lists the catalog as "<Display> (<ID>)", in its order, for
 // messages.
 func ModelNames() []string {

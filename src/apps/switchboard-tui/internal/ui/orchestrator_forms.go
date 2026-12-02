@@ -382,7 +382,8 @@ const modelSelectHeight = 10
 // its display name, valued by its ID. A stored pin (kept) the list lacks is
 // added, labelled, so it stays selectable and an edit elsewhere keeps it: one
 // the daemon would not run, or an ID this TUI's catalog does not know (a
-// newer daemon's).
+// newer daemon's, or one the catalog has lost, which only this action keeps:
+// a daemon without it refuses it on a copy saved under a new name).
 func modelOptions(pinned bool, kept string) []huh.Option[string] {
 	out := []huh.Option[string]{huh.NewOption("off", "off")}
 	for _, a := range modelAliases {
@@ -394,7 +395,7 @@ func modelOptions(pinned bool, kept string) []huh.Option[string] {
 		}
 	}
 	if id := pinnedModelID(kept); id != "" && !slices.ContainsFunc(out, func(o huh.Option[string]) bool { return o.Value == id }) {
-		label := id + " (not in this TUI's catalog)"
+		label := id + " (not in this TUI's catalog; kept on this action)"
 		if m, ok := swb.ModelByID(id); ok {
 			label = m.Display + " (needs a newer daemon)"
 		}

@@ -34,9 +34,6 @@ func TestModelCatalogConsistent(t *testing.T) {
 		if got, ok := ModelByID(m.ID); !ok || got != m {
 			t.Errorf("ModelByID(%q) = %+v, %v", m.ID, got, ok)
 		}
-		if got, ok := ModelByDisplay(m.Display); !ok || got != m {
-			t.Errorf("ModelByDisplay(%q) = %+v, %v", m.Display, got, ok)
-		}
 		if got := ModelDisplayFromID(m.ID); got != m.Display {
 			t.Errorf("ModelDisplayFromID(%q) = %q, want %q", m.ID, got, m.Display)
 		}
@@ -100,14 +97,6 @@ func TestModelLookups(t *testing.T) {
 	for _, id := range []string{"", "claude-bogus-1", "fable", "Fable 5.1", "claude-fable-5-1 "} {
 		if m, ok := ModelByID(id); ok {
 			t.Errorf("ModelByID(%q) = %+v", id, m)
-		}
-	}
-	if m, ok := ModelByDisplay("fable 5.1"); !ok || m.ID != "claude-fable-5-1" || m.Family != pb.ModelChoice_MODEL_CHOICE_FABLE {
-		t.Errorf("ModelByDisplay(fable 5.1) = %+v, %v", m, ok)
-	}
-	for _, name := range []string{"", "Fable", "fable", "claude-fable-5-1", "Fable 5.1 ", "Fable 5.10"} {
-		if m, ok := ModelByDisplay(name); ok {
-			t.Errorf("ModelByDisplay(%q) = %+v", name, m)
 		}
 	}
 }
