@@ -140,7 +140,8 @@ func validateSequence(seq *pb.ActionSequence, declared map[string]bool) error {
 // picker and this daemon share the catalog), but the ID the action already
 // stores (kept) passes, so a pin that has left the catalog, or came from a
 // daemon with a newer one, blocks no unrelated edit; its runs type it as
-// stored (ModelStep).
+// stored (ModelStep). Only that action keeps it: a copy saved under a new
+// name is a new action, held to the catalog, and the error says so.
 func validatePin(seq *pb.ActionSequence, kept string) error {
 	id := seq.GetModelId()
 	if id == "" || id == kept {
@@ -149,7 +150,7 @@ func validatePin(seq *pb.ActionSequence, kept string) error {
 	if _, ok := swb.ModelByID(id); ok {
 		return nil
 	}
-	return fmt.Errorf("%w: model_id %q is not in the catalog; it must be one of %s", ErrInvalid, id, strings.Join(swb.ModelNames(), ", "))
+	return fmt.Errorf("%w: model_id %q is not in the catalog: only an action that already stores it keeps it (a copy saved under a new name does not); it must be one of %s", ErrInvalid, id, strings.Join(swb.ModelNames(), ", "))
 }
 
 // validateStepPrompts checks one custom list (FR-204): at most maxStepPrompts

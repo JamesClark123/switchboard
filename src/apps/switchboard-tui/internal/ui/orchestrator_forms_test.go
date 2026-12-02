@@ -95,7 +95,7 @@ func TestActionFormOptionLists(t *testing.T) {
 	if o := modelOptions(false, "claude-fable-5"); len(o) != 6 || o[5].Key != "Fable 5 (needs a newer daemon)" || o[5].Value != "claude-fable-5" {
 		t.Errorf("stored pin, old daemon: %v", o)
 	}
-	if o := modelOptions(true, "claude-fable-9"); len(o) != 6+len(catalog) || o[5+len(catalog)].Key != "claude-fable-9 (not in this TUI's catalog)" || o[5+len(catalog)].Value != "claude-fable-9" {
+	if o := modelOptions(true, "claude-fable-9"); len(o) != 6+len(catalog) || o[5+len(catalog)].Key != "claude-fable-9 (not in this TUI's catalog; kept on this action)" || o[5+len(catalog)].Value != "claude-fable-9" {
 		t.Errorf("stored pin outside the catalog: %v", o)
 	}
 	if len(modelOptions(true, "claude-fable-5")) != 5+len(catalog) || len(modelOptions(false, "opus")) != 5 || len(modelOptions(false, "off")) != 5 {

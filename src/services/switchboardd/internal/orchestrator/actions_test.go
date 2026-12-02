@@ -293,7 +293,7 @@ func TestValidatePin(t *testing.T) {
 		"none":                  {"", "", ""},
 		"catalog":               {"claude-fable-5", "", ""},
 		"catalog, another kept": {"claude-fable-5", "claude-opus-5", ""},
-		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in the catalog; it must be one of ` + names},
+		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in the catalog: only an action that already stores it keeps it (a copy saved under a new name does not); it must be one of ` + names},
 		"unknown, kept":         {"claude-fable-9", "claude-fable-9", ""},
 		"unknown, another kept": {"claude-fable-9", "claude-fable-8", `model_id "claude-fable-9" is not in the catalog`},
 		"unknown, catalog kept": {"claude-fable-9", "claude-fable-5", `model_id "claude-fable-9" is not in the catalog`},
@@ -326,6 +326,12 @@ func TestValidatePin(t *testing.T) {
 	pinned.Description = "edited elsewhere"
 	if _, err := putAction(env.svc, o.GetId(), pinned); err != nil {
 		t.Errorf("an unrelated edit with a pin the catalog lost: %v", err)
+	}
+	// A copy under a new name is a new action: it may not take the lost pin.
+	copied := proto.Clone(pinned).(*pb.Action)
+	copied.Name = "review-pr-v2"
+	if _, err := putAction(env.svc, o.GetId(), copied); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "only an action that already stores it keeps it") {
+		t.Errorf("a copy with a pin the catalog lost: %v", err)
 	}
 	pinned.Sequence.ModelId = "claude-fable-8"
 	if _, err := putAction(env.svc, o.GetId(), pinned); !errors.Is(err, ErrInvalid) {
