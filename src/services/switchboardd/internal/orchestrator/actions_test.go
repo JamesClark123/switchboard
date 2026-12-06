@@ -293,10 +293,10 @@ func TestValidatePin(t *testing.T) {
 		"none":                  {"", "", ""},
 		"catalog":               {"claude-fable-5", "", ""},
 		"catalog, another kept": {"claude-fable-5", "claude-opus-5", ""},
-		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in the catalog: only an action that already stores it keeps it (a copy saved under a new name does not); it must be one of ` + names},
+		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in this daemon's catalog, so it can't be set anew (an action that already stores it keeps it; a newer TUI may offer models this daemon lacks: update the daemon); it must be one of ` + names},
 		"unknown, kept":         {"claude-fable-9", "claude-fable-9", ""},
-		"unknown, another kept": {"claude-fable-9", "claude-fable-8", `model_id "claude-fable-9" is not in the catalog`},
-		"unknown, catalog kept": {"claude-fable-9", "claude-fable-5", `model_id "claude-fable-9" is not in the catalog`},
+		"unknown, another kept": {"claude-fable-9", "claude-fable-8", `model_id "claude-fable-9" is not in this daemon's catalog`},
+		"unknown, catalog kept": {"claude-fable-9", "claude-fable-5", `model_id "claude-fable-9" is not in this daemon's catalog`},
 	} {
 		err := validatePin(&pb.ActionSequence{ModelId: c.id}, c.kept)
 		switch {
@@ -312,7 +312,7 @@ func TestValidatePin(t *testing.T) {
 	env, _, o, _ := dispatchEnv(t, 1, false)
 	pinned := reviewPR()
 	pinned.Sequence = &pb.ActionSequence{ModelEnabled: true, Model: pb.ModelChoice_MODEL_CHOICE_FABLE, ModelId: "claude-fable-9", EffortEnabled: true, Effort: pb.EffortChoice_EFFORT_CHOICE_MEDIUM, ClearEnabled: true}
-	if _, err := putAction(env.svc, o.GetId(), pinned); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "is not in the catalog") {
+	if _, err := putAction(env.svc, o.GetId(), pinned); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "is not in this daemon's catalog") {
 		t.Fatalf("a new pin outside the catalog: %v", err)
 	}
 	catalog := swb.Models
@@ -330,7 +330,7 @@ func TestValidatePin(t *testing.T) {
 	// A copy under a new name is a new action: it may not take the lost pin.
 	copied := proto.Clone(pinned).(*pb.Action)
 	copied.Name = "review-pr-v2"
-	if _, err := putAction(env.svc, o.GetId(), copied); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "only an action that already stores it keeps it") {
+	if _, err := putAction(env.svc, o.GetId(), copied); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "can't be set anew (an action that already stores it keeps it") {
 		t.Errorf("a copy with a pin the catalog lost: %v", err)
 	}
 	pinned.Sequence.ModelId = "claude-fable-8"
