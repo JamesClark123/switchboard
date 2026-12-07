@@ -142,8 +142,10 @@ func validateSequence(seq *pb.ActionSequence, declared map[string]bool) error {
 // daemon with a newer one, blocks no unrelated edit; its runs type it as
 // stored (ModelStep). Only that action keeps it: any other ID new to the
 // action is held to the catalog. The daemon can't tell why such an ID is new
-// (a copy saved under a new name, or a TUI whose catalog is newer than this
-// daemon's), so the error names both causes.
+// (a copy saved under a new name, or a TUI whose catalog differs from this
+// daemon's: newer, offering a model this daemon lacks, or older, offering one
+// this daemon's catalog has dropped), so the error names both causes and, for
+// a mismatch, advises updating whichever side is older.
 func validatePin(seq *pb.ActionSequence, kept string) error {
 	id := seq.GetModelId()
 	if id == "" || id == kept {
@@ -152,7 +154,7 @@ func validatePin(seq *pb.ActionSequence, kept string) error {
 	if _, ok := swb.ModelByID(id); ok {
 		return nil
 	}
-	return fmt.Errorf("%w: model_id %q is not in this daemon's catalog, so it can't be set anew (an action that already stores it keeps it; a newer TUI may offer models this daemon lacks: update the daemon); it must be one of %s", ErrInvalid, id, strings.Join(swb.ModelNames(), ", "))
+	return fmt.Errorf("%w: model_id %q is not in this daemon's catalog, so it can't be set anew (an action that already stores it keeps it; the TUI's catalog may differ from this daemon's: update whichever is older); it must be one of %s", ErrInvalid, id, strings.Join(swb.ModelNames(), ", "))
 }
 
 // validateStepPrompts checks one custom list (FR-204): at most maxStepPrompts

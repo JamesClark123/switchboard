@@ -492,11 +492,11 @@ four MCP tools on the `sxb-orch-…` server — `orchestrator_list_actions`,
 action form: built-in **Model** (`/model opus|fable|sonnet|haiku`, each the family's latest, or a specific
 version picked by name — `Fable 5`, `Haiku 4.5`, … — typed as its ID, `/model claude-fable-5`, and passing only
 when exactly that model is set; the list is a hand-kept catalog, updated as Claude ships models — a pin the catalog
-later loses stays on the action that stores it, but a copy saved under a new name can't take it, and a model a newer
-TUI offers that the daemon's catalog lacks is refused until the daemon is updated; to change or remove a pin, use a
-current TUI: an older one shows a pinned action as its family and keeps the pin on save) and **Effort** (`/effort
-low|medium|high|xhigh|max|auto`), typed before the prompt, and **Clear** (`/clear`), typed once the
-run closes; plus up to 10 custom **pre-prompts** (before the action prompt) and 10 **post-prompts**
+later loses stays on the action that stores it, but a copy saved under a new name can't take it, and a model one
+side's catalog has and the other's lacks (the TUI's and the daemon's) is refused until the older one is updated; to
+change or remove a pin, use a current TUI: an older one shows a pinned action as its family and keeps the pin on
+save) and **Effort** (`/effort low|medium|high|xhigh|max|auto`), typed before the prompt, and **Clear** (`/clear`),
+typed once the run closes; plus up to 10 custom **pre-prompts** (before the action prompt) and 10 **post-prompts**
 (after the run closes), one per line, with the same `{name}` placeholders (not in a prompt's first
 word, and none at all in a prompt starting with `!`). The defaults are Model `opus`, Effort
 `medium` and Clear on, with no custom prompts; an action saved before sequences existed gets the

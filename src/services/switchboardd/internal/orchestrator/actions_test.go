@@ -293,7 +293,7 @@ func TestValidatePin(t *testing.T) {
 		"none":                  {"", "", ""},
 		"catalog":               {"claude-fable-5", "", ""},
 		"catalog, another kept": {"claude-fable-5", "claude-opus-5", ""},
-		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in this daemon's catalog, so it can't be set anew (an action that already stores it keeps it; a newer TUI may offer models this daemon lacks: update the daemon); it must be one of ` + names},
+		"unknown":               {"claude-fable-9", "", `model_id "claude-fable-9" is not in this daemon's catalog, so it can't be set anew (an action that already stores it keeps it; the TUI's catalog may differ from this daemon's: update whichever is older); it must be one of ` + names},
 		"unknown, kept":         {"claude-fable-9", "claude-fable-9", ""},
 		"unknown, another kept": {"claude-fable-9", "claude-fable-8", `model_id "claude-fable-9" is not in this daemon's catalog`},
 		"unknown, catalog kept": {"claude-fable-9", "claude-fable-5", `model_id "claude-fable-9" is not in this daemon's catalog`},
