@@ -25,7 +25,7 @@ const actionsHookAddr = "127.0.0.1:18767"
 func stubSbx(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\ncase \"$1\" in\n  version) echo \"sbx version: v0.47.0 0000000\" ;;\n  ls) [ \"$2\" = \"--json\" ] && echo '{\"vms\":[]}' ;;\n  *) echo \"stub sbx: $1 unsupported\" >&2; exit 1 ;;\nesac\n"
+	script := "#!/bin/sh\ncase \"$1\" in\n  version) echo \"sbx version: v0.47.0 0000000\" ;;\n  ls) [ \"$2\" = \"--json\" ] && echo '[]' ;;\n  *) echo \"stub sbx: $1 unsupported\" >&2; exit 1 ;;\nesac\n"
 	path := filepath.Join(dir, "sbx")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

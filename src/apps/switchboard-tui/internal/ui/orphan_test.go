@@ -438,3 +438,18 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 		t.Errorf("nothing to replace: screen %v status %q", m.screen, m.orchDetail.status)
 	}
 }
+
+// SWI-35: the check-failed dialog shows the whole error. A decode failure's
+// useful part (the field and type that changed) is at the end, which the old
+// 60-column cut hid; the modal wraps the full text instead.
+func TestDetachedAgentCheckFailedDialogShowsFullError(t *testing.T) {
+	long := "list sandboxes: parse sbx ls --json: json: cannot unmarshal array into Go value of type map[string]json.RawMessage"
+	failed := &pb.Sandbox{Id: "f9", DisplayName: "sb-f9", State: pb.SandboxState_SANDBOX_STATE_RUNNING,
+		Agent: &pb.AgentSession{AgentCheck: &pb.AgentCheck{State: pb.AgentCheck_STATE_CHECK_FAILED, Error: long}}}
+	m, _ := orphanList(t, failed)
+	m, _ = update(m, press("t"))
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "json.RawMessage") {
+		t.Errorf("dialog cut the error tail:\n%s", v)
+	}
+}

@@ -70,12 +70,14 @@ case "$1" in
   stop) if [ -f "` + dir + `/sbx-state/$2" ]; then echo stopped > "` + dir + `/sbx-state/$2"; fi ;;
   rm) rm -f "` + dir + `/sbx-state/$2" ;;
   ls)
-    printf '{"sandboxes":['; sep=''
+    # sbx v0.50+ prints a top-level array (SWI-35); the legacy {"sandboxes":[…]}
+    # wrapper is covered by the runner's unit tests.
+    printf '['; sep=''
     for f in "` + dir + `"/sbx-state/*; do
       [ -f "$f" ] || continue
       printf '%s{"name":"%s","id":"%s","status":"%s"}' "$sep" "$(basename "$f")" "$(basename "$f")" "$(cat "$f")"; sep=','
     done
-    echo ']}' ;;
+    echo ']' ;;
   exec)
     # feature 009: the daemon's agent PTY runs "sbx exec -it <ref> bash -lc ...";
     # the stub agent (fakeclaude, SWI-17: an input box the step checks read,

@@ -1,13 +1,16 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	pb "github.com/jamesclark123/switchboard/libs/switchboard-proto/gen"
@@ -76,6 +79,10 @@ type Runner interface {
 // SbxRunner is the production Runner that shells out to the host `sbx` binary.
 type SbxRunner struct {
 	Bin string // e.g. "sbx"
+
+	// warnedEntries dedupes warnEntryOnce by sandbox key and decode error, so
+	// a listing read every few seconds cannot flood the log (SWI-35).
+	warnedEntries sync.Map
 }
 
 // flags renders kit options as deterministic `--key value` args.
@@ -256,21 +263,37 @@ func (r *SbxRunner) Destroy(ctx context.Context, ref string) error {
 	return err
 }
 
+// statusUnparseable is the sentinel status recorded for a listing entry whose
+// own decode failed but whose name or id could still be read (SWI-35).
+// listedState does not recognise it, so the sandbox reads as unknown: reconcile
+// leaves the record as it is and a detached-agent probe fails for that sandbox
+// alone. Leaving the entry out instead would read the sandbox as STOPPED
+// (absent from a successful listing), which SWI-13 forbids for "couldn't tell".
+const statusUnparseable = "unparseable"
+
 // ListStatuses runs `sbx ls --json` once and returns every listed sandbox's
 // lower-cased status keyed by both its name and its id.
 //
 // sbx has no `status` subcommand (verified against sbx v0.33.0: `sbx status
 // <ref>` exits non-zero with usage text), so reconciliation must read the list.
 //
-// Shape confirmed on a real host (sbx 0.47, 2026-10-12): `{"sandboxes":[{"name",
-// "id","agent","status":"running"|"stopped","last_used_at","workspaces":[…],
-// "created_at", optional "workspace_missing":true}]}` — the three fields read
-// here are present verbatim; the rest are ignored.
+// Two shapes exist, both accepted. sbx 0.47 (confirmed on a real host,
+// 2026-10-12) wraps the list in an object: `{"sandboxes":[{"name","id","agent",
+// "status":"running"|"stopped","last_used_at","workspaces":[…],"created_at",
+// optional "workspace_missing":true}]}`. sbx v0.50.1 (confirmed 2026-12-11,
+// SWI-35) prints the same entries as a top-level array `[{…},…]` with no
+// wrapper. The three fields read here are unchanged in both; the rest are
+// ignored. Top-level `null`, `[]` and `"sandboxes":null` all mean an empty
+// listing (a Go CLI encodes an empty list as null).
 //
 // A failed or unparseable listing is returned as an error, never as an empty
 // listing: callers must keep the last-known state rather than read "couldn't
 // tell" as "stopped" (SWI-13). A sandbox absent from a successful listing is a
-// real answer — it is not running.
+// real answer — it is not running. One entry that fails to decode fails only
+// that sandbox — its keys carry statusUnparseable and the entry is logged once
+// — unless neither its name nor its id can be read, in which case the whole
+// listing is an error: the entry cannot be attributed, and a listing without
+// it would read that sandbox as stopped.
 func (r *SbxRunner) ListStatuses(ctx context.Context) (map[string]string, error) {
 	// stdout only: a notice sbx prints on stderr (an available update, say) must
 	// not turn a good listing into unparseable output.
@@ -285,26 +308,33 @@ func (r *SbxRunner) ListStatuses(ctx context.Context) (map[string]string, error)
 		}
 		return nil, fmt.Errorf("%s ls --json: %w%s", r.Bin, err, outputTail(stderr))
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(out, &doc); err != nil {
-		return nil, fmt.Errorf("parse %s ls --json: %w", r.Bin, err)
-	}
-	raw, ok := doc["sandboxes"]
-	if !ok {
-		return nil, fmt.Errorf("parse %s ls --json: no \"sandboxes\" list", r.Bin)
-	}
-	// `"sandboxes": null` is how a Go CLI encodes an empty list: no sandboxes.
-	var sandboxes []struct {
-		Name   string `json:"name"`
-		ID     string `json:"id"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(raw, &sandboxes); err != nil {
+	entries, err := sbxListEntries(out)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s ls --json: %w", r.Bin, err)
 	}
 	statuses := map[string]string{}
-	for _, s := range sandboxes {
-		status := strings.ToLower(strings.TrimSpace(s.Status))
+	for _, raw := range entries {
+		var s struct {
+			Name   string `json:"name"`
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		decodeErr := json.Unmarshal(raw, &s)
+		if decodeErr != nil {
+			// A future sbx may change one entry (a field's type, say): that
+			// fails this sandbox alone, under whatever keys are still readable.
+			s.Name, s.ID = entryKeys(raw)
+		}
+		if s.Name == "" && s.ID == "" {
+			return nil, fmt.Errorf("parse %s ls --json: entry with no readable name or id: %s", r.Bin, trimEntry(raw))
+		}
+		var status string
+		if decodeErr != nil {
+			status = statusUnparseable
+			r.warnEntryOnce(s.Name, s.ID, decodeErr, raw)
+		} else {
+			status = strings.ToLower(strings.TrimSpace(s.Status))
+		}
 		for _, key := range []string{s.Name, s.ID} {
 			if key != "" {
 				statuses[key] = status
@@ -312,6 +342,78 @@ func (r *SbxRunner) ListStatuses(ctx context.Context) (map[string]string, error)
 		}
 	}
 	return statuses, nil
+}
+
+// sbxListEntries returns the raw entries of an `sbx ls --json` listing in
+// either shape: the v0.50+ top-level array, or the legacy `{"sandboxes":[…]}`
+// object. Anything else — empty output, non-JSON, an object without a
+// "sandboxes" key — is an error, never an empty listing (SWI-13).
+func sbxListEntries(out []byte) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 {
+		return nil, errors.New("empty output")
+	}
+	var entries []json.RawMessage
+	if trimmed[0] == '{' {
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &doc); err != nil {
+			return nil, err
+		}
+		raw, ok := doc["sandboxes"]
+		if !ok {
+			return nil, errors.New(`no "sandboxes" list`)
+		}
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return nil, err
+		}
+		return entries, nil
+	}
+	// v0.50+: a top-level array, or `null` for an empty listing. Anything else
+	// fails to unmarshal into a list and is returned as the error.
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// entryKeys pulls whatever "name"/"id" strings an entry that failed to decode
+// as a whole still carries; a field that is absent or not a string reads "".
+func entryKeys(raw json.RawMessage) (name, id string) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return "", ""
+	}
+	_ = json.Unmarshal(fields["name"], &name)
+	_ = json.Unmarshal(fields["id"], &id)
+	return name, id
+}
+
+// entryTailRunes bounds how much of a bad listing entry is logged or folded
+// into an error: enough to show what changed, small enough for one log line.
+const entryTailRunes = 200
+
+// trimEntry renders a raw listing entry for a log line or error: whitespace
+// collapsed, cut to entryTailRunes.
+func trimEntry(raw json.RawMessage) string {
+	s := strings.Join(strings.Fields(string(raw)), " ")
+	if runes := []rune(s); len(runes) > entryTailRunes {
+		s = string(runes[:entryTailRunes]) + "…"
+	}
+	return s
+}
+
+// warnEntryOnce logs an unreadable listing entry. Listings run every few
+// seconds (reconcile, probes) and an entry's volatile fields (last_used_at,
+// say) change between them, so the dedupe keys on the sandbox and the decode
+// error rather than the entry text: each cause is logged once per sandbox per
+// process — like Manager.warnUnknownStatus — keeping a future format change
+// visible in the daemon log without flooding it.
+func (r *SbxRunner) warnEntryOnce(name, id string, err error, raw json.RawMessage) {
+	key := name + "\x00" + id + "\x00" + err.Error()
+	if _, seen := r.warnedEntries.LoadOrStore(key, true); seen {
+		return
+	}
+	log.Printf("[warn] %s ls --json: unreadable entry, sandbox left unknown (logged once per sandbox and error): %v: %s", r.Bin, err, trimEntry(raw))
 }
 
 func (r *SbxRunner) CloneRepo(ctx context.Context, repo, dest string, log func(string)) error {

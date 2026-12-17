@@ -145,6 +145,11 @@ func (m Model) confirmReplaceOrphan(sb *pb.Sandbox, host string, d Daemon, exter
 	return m.enterConfirm(st)
 }
 
+// checkErrWidth bounds the check-failed dialog's error text: generous enough
+// for a whole listing decode error (~8 wrapped modal lines at worst), bounded
+// so a pathological error cannot fill the terminal (SWI-35).
+const checkErrWidth = 500
+
 // confirmRestartUnchecked is `t` on a sandbox whose detached-agent check keeps
 // failing: Restart sandbox (which ends every process in it, the only stop that
 // needs no `sbx exec`) or Wait, the default. The dialog itself is the confirm
@@ -157,8 +162,14 @@ func (m Model) confirmRestartUnchecked(sb *pb.Sandbox, d Daemon, returnTo screen
 	}
 	id := sb.GetId()
 	return m.enterConfirm(confirmState{
-		title:        "Can't check " + name + " for a detached agent",
-		body:         []string{"can't check for a detached agent: " + sanitizeLine(check.GetError(), 60), "Restart the sandbox, or wait for the check?"},
+		title: "Can't check " + name + " for a detached agent",
+		// The error at checkErrWidth, not the old 60-column cut (SWI-35): the
+		// modal wraps it across lines, so a decode failure's useful part (the
+		// field and type that changed, at the end) is readable. Still bounded:
+		// an error embedding a command's whole stderr must not push the
+		// dialog's own options off the screen. The row note keeps its short
+		// form (orphanNote).
+		body:         []string{"can't check for a detached agent: " + sanitizeLine(check.GetError(), checkErrWidth), "Restart the sandbox, or wait for the check?"},
 		warning:      warning,
 		returnTo:     returnTo,
 		acceptLabel:  "restart sandbox",

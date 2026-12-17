@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -323,5 +325,128 @@ func TestSbxRunnerStartIsNoopExec(t *testing.T) {
 	b, _ := os.ReadFile(logPath)
 	if got := strings.TrimSpace(string(b)); got != "exec sb true" {
 		t.Errorf("argv = %q, want %q", got, "exec sb true")
+	}
+}
+
+// listStubSbx writes a stub `sbx` whose `ls --json` prints exactly payload, so
+// ListStatuses' decoding is exercised against a fixed output shape (SWI-35:
+// `sbx` is not installed in dev; the array sample is v0.50.1's real output).
+func listStubSbx(t *testing.T, payload string) *SbxRunner {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "sbx")
+	script := "#!/usr/bin/env bash\nif [ \"$1\" = ls ]; then cat <<'SBXEOF'\n" + payload + "\nSBXEOF\nfi\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &SbxRunner{Bin: bin}
+}
+
+// SWI-35: sbx v0.50.1 switched `sbx ls --json` from the legacy
+// {"sandboxes":[…]} object to a top-level array. Both shapes parse; an
+// unreadable listing stays an error, never an empty listing (SWI-13); one
+// unreadable entry fails only its own sandbox, recorded under
+// statusUnparseable so it reads as unknown rather than absent (= stopped).
+func TestListStatusesShapes(t *testing.T) {
+	// The v0.50.1 output sample from SWI-35 (trimmed, names redacted).
+	array := `[
+  {
+    "name": "auto-fav-1",
+    "id": "38f6e961-43de-4798-a960-7156db6634cf",
+    "agent": "claude",
+    "status": "running",
+    "last_used_at": "2026-12-11T18:18:32.9481Z",
+    "workspaces": ["/Users/u/switchboard/workspace/auto-fav-1"],
+    "created_at": "2026-10-22T19:28:17Z"
+  },
+  {
+    "name": "claude-favorited-studio-electron-2",
+    "id": "2827a301-a97b-423f-9150-9f5663f6119c",
+    "agent": "claude",
+    "status": "stopped",
+    "last_used_at": "2026-07-29T23:04:48Z",
+    "workspaces": ["/Users/u/switchboard/workspace/desktop-2/favorited-studio-electron"],
+    "created_at": "2026-07-29T23:04:48Z",
+    "workspace_missing": true
+  }
+]`
+	cases := []struct {
+		name    string
+		payload string
+		want    map[string]string
+		wantErr string
+	}{
+		{name: "v0.50 array", payload: array, want: map[string]string{
+			"auto-fav-1": "running", "38f6e961-43de-4798-a960-7156db6634cf": "running",
+			"claude-favorited-studio-electron-2": "stopped", "2827a301-a97b-423f-9150-9f5663f6119c": "stopped",
+		}},
+		{name: "legacy object", payload: `{"sandboxes":[{"name":"sb1","id":"id-1","status":" Running "}]}`,
+			want: map[string]string{"sb1": "running", "id-1": "running"}},
+		{name: "empty array", payload: `[]`, want: map[string]string{}},
+		{name: "top-level null", payload: `null`, want: map[string]string{}},
+		{name: "sandboxes null", payload: `{"sandboxes":null}`, want: map[string]string{}},
+		{name: "object without sandboxes", payload: `{"vms":[]}`, wantErr: `no "sandboxes" list`},
+		{name: "non-JSON", payload: `error: boom`, wantErr: "parse"},
+		{name: "empty output", payload: ``, wantErr: "empty output"},
+		{name: "one bad entry among good",
+			payload: `[{"name":"ok1","id":"id-ok1","status":"running"},{"name":"bad","id":"id-bad","status":5},{"name":"ok2","id":"id-ok2","status":"stopped"}]`,
+			want: map[string]string{
+				"ok1": "running", "id-ok1": "running",
+				"bad": statusUnparseable, "id-bad": statusUnparseable,
+				"ok2": "stopped", "id-ok2": "stopped",
+			}},
+		{name: "bad entry with readable id only", payload: `[{"name":7,"id":"id-x","status":5}]`,
+			want: map[string]string{"id-x": statusUnparseable}},
+		{name: "bad entry with no readable name or id", payload: `[{"name":1,"id":2,"status":5}]`,
+			wantErr: "no readable name or id"},
+		{name: "entry without name or id", payload: `[{"status":"running"}]`,
+			wantErr: "no readable name or id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := listStubSbx(t, tc.payload).ListStatuses(context.Background())
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ListStatuses: %v", err)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("statuses = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An unreadable entry is logged once per sandbox and decode error, not once
+// per listing: reconcile reads the listing every few seconds for as long as
+// the entry lasts, and the entry's volatile fields (last_used_at, say) change
+// between listings, so the dedupe must not key on the entry's text.
+func TestListStatusesBadEntryLoggedOnce(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "sbx")
+	// Each ls prints a different last_used_at (a per-call counter), like a
+	// live sandbox's listing would.
+	script := "#!/usr/bin/env bash\nif [ \"$1\" = ls ]; then\n" +
+		"  n=$(cat \"" + dir + "/n\" 2>/dev/null || echo 0); echo $((n+1)) > \"" + dir + "/n\"\n" +
+		"  printf '[{\"name\":\"bad\",\"id\":\"id-bad\",\"status\":5,\"last_used_at\":\"t-%s\"}]' \"$n\"\nfi\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &SbxRunner{Bin: bin}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	for i := 0; i < 3; i++ {
+		if statuses, err := r.ListStatuses(context.Background()); err != nil || statuses["bad"] != statusUnparseable {
+			t.Fatalf("ListStatuses = %v, %v", statuses, err)
+		}
+	}
+	if n := strings.Count(buf.String(), "unreadable entry"); n != 1 {
+		t.Errorf("bad entry logged %d times, want once:\n%s", n, buf.String())
 	}
 }
