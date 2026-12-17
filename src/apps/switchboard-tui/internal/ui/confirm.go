@@ -26,7 +26,8 @@ type confirmState struct {
 	// drawn, cut in the middle so its end stays readable (where a decode error
 	// names the field and type that changed): a long error never pushes the
 	// warning or the key help off the screen. Fitting at render keeps it right
-	// across a resize.
+	// across a resize. enterConfirm sanitises it and bounds it to
+	// maxDetailWidth once, so each frame's fit works on a few KB at most.
 	detail, detailPrefix string
 	// verb is the busy label shown on the row while the action runs (<= 8 chars,
 	// per the list's pad width).
@@ -82,6 +83,9 @@ type confirmState struct {
 // enterConfirm opens the dialog over the sandbox list. The caller supplies the
 // already-built command so the decision to act is made once, up front.
 func (m Model) enterConfirm(st confirmState) (tea.Model, tea.Cmd) {
+	if st.detail != "" {
+		st.detail = boundDetail(sanitizeLine(st.detail, 0))
+	}
 	m.confirm = st
 	m.screen = screenConfirm
 	return m, nil
@@ -199,15 +203,38 @@ func (m Model) renderConfirm(detail []string) string {
 	return modalStyle.Width(m.modalInnerWidth()).Render(inner)
 }
 
+// maxDetailWidth bounds a confirm's detail, in columns: more than the largest
+// modal (68 columns of text) can show in ~88 rows, so only a terminal taller
+// than that sees the bound. A failing probe's error carries the script's whole
+// stderr (up to ~64 KB), and fitting all of it on every frame cost ~7 ms
+// (SWI-35 review).
+const maxDetailWidth = 6000
+
+// boundDetail cuts text wider than maxDetailWidth in the middle, once, in the
+// same proportions as fitDetail (a third from the start, the rest from the
+// end), so a later fitDetail cut never reaches this one's "…".
+func boundDetail(text string) string {
+	w := ansi.StringWidth(text)
+	if w <= maxDetailWidth {
+		return text
+	}
+	head := maxDetailWidth / 3
+	return ansi.Truncate(text, head, "") + "…" + ansi.TruncateLeft(text, w-(maxDetailWidth-head), "")
+}
+
 // fitDetail is prefix + the sanitised text, wrapped to width and kept within
-// maxLines rows. Text that fits is returned whole, word-wrapped; otherwise it
+// maxLines rows. Text that fits is returned whole: word-wrapped, or, when only
+// hard-wrapping (which packs each row full) fits it, hard-wrapped. Otherwise it
 // is cut in the middle — a third of what fits from its start (which step
 // failed), the rest from its end (why) — and hard-wrapped so every row is full
-// (SWI-35). Each returned line is at most width columns, so the modal never
-// rewraps it.
+// (SWI-35). So a "…" always marks text that was left out. Each returned line
+// is at most width columns, so the modal never rewraps it.
 func fitDetail(prefix, text string, width, maxLines int) []string {
 	text = sanitizeLine(text, 0)
 	if lines := strings.Split(ansi.Wrap(prefix+text, width, ""), "\n"); len(lines) <= maxLines {
+		return lines
+	}
+	if lines := strings.Split(ansi.Hardwrap(prefix+text, width, true), "\n"); len(lines) <= maxLines {
 		return lines
 	}
 	w := ansi.StringWidth(text)
@@ -218,8 +245,8 @@ func fitDetail(prefix, text string, width, maxLines int) []string {
 	}
 	// The most text that fits. A binary search rather than arithmetic, so
 	// a wide character on a row's edge (which pushes it to the next row) is
-	// accounted for.
-	lo, hi := 0, w
+	// accounted for. At least one column has to go: the whole text didn't fit.
+	lo, hi := 0, max(0, w-1)
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
 		if len(cut(mid)) <= maxLines {
