@@ -1302,7 +1302,11 @@ func (m *Manager) ReconcileRecords(ctx context.Context) ([]*pb.Sandbox, error) {
 		}
 		want, unknown := listedState(statuses, sb)
 		if unknown != "" {
-			m.warnUnknownStatus(sb.GetId(), unknown, state)
+			// An unreadable entry is not a status sbx printed, and the runner
+			// has already logged it with its cause (warnEntryOnce, SWI-35).
+			if _, unreadable := unparseableCause(unknown); !unreadable {
+				m.warnUnknownStatus(sb.GetId(), unknown, state)
+			}
 			continue
 		}
 		if state == want {
@@ -1402,7 +1406,8 @@ var errReconcileSkip = errors.New("record changed during reconcile")
 // listedState is the state a successful listing gives a sandbox: RUNNING when
 // any of its handles is listed running, STOPPED when one is listed stopped or
 // none is listed (or it has no container at all). unknown names a status sbx
-// has but this daemon does not (a transient "starting", say): the record is
+// has but this daemon does not (a transient "starting", say), or carries the
+// statusUnparseable sentinel of an entry that could not be read: the record is
 // then left as it is rather than read as stopped.
 func listedState(statuses map[string]string, sb *pb.Sandbox) (state pb.SandboxState, unknown string) {
 	if sb.GetContainerRef() == "" {

@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // confirmState backs a modal yes/no gate in front of a destructive action.
@@ -17,6 +20,14 @@ type confirmState struct {
 	// body lines are rendered above the prompt; keep each short enough for the
 	// modal's inner width.
 	body []string
+	// detail is long untrusted text (a failing check's error, SWI-35) shown
+	// above body after detailPrefix. It is wrapped to the modal and fitted, at
+	// render, to the rows the terminal leaves once the rest of the dialog is
+	// drawn, cut in the middle so its end stays readable (where a decode error
+	// names the field and type that changed): a long error never pushes the
+	// warning or the key help off the screen. Fitting at render keeps it right
+	// across a resize.
+	detail, detailPrefix string
 	// verb is the busy label shown on the row while the action runs (<= 8 chars,
 	// per the list's pad width).
 	verb string
@@ -149,7 +160,26 @@ func (m Model) cancelConfirm() (tea.Model, tea.Cmd) {
 // confirmModal renders the dialog body. It is composited over the list by View via
 // overlayCenter, the same path the launch modal uses.
 func (m Model) confirmModal() string {
+	modal := m.renderConfirm(nil)
+	if m.confirm.detail == "" && m.confirm.detailPrefix == "" {
+		return modal
+	}
+	// The detail gets whatever rows the dialog without it leaves on the
+	// screen, at least one.
+	avail := max(1, m.height-lipgloss.Height(modal))
+	return m.renderConfirm(fitDetail(m.confirm.detailPrefix, m.confirm.detail, m.modalTextWidth(), avail))
+}
+
+// modalTextWidth is the text width inside modalStyle at modalInnerWidth: the
+// style's width includes its horizontal padding.
+func (m Model) modalTextWidth() int {
+	return m.modalInnerWidth() - modalStyle.GetHorizontalPadding()
+}
+
+// renderConfirm draws the dialog with detail as the rows above its body.
+func (m Model) renderConfirm(detail []string) string {
 	rows := []string{sectionStyle.Render(sanitizeLine(m.confirm.title, 0)), ""}
+	rows = append(rows, detail...)
 	rows = append(rows, m.confirm.body...)
 	warning := m.confirm.warning
 	if warning == "" {
@@ -167,4 +197,41 @@ func (m Model) confirmModal() string {
 	)
 	inner := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	return modalStyle.Width(m.modalInnerWidth()).Render(inner)
+}
+
+// fitDetail is prefix + the sanitised text, wrapped to width and kept within
+// maxLines rows. Text that fits is returned whole, word-wrapped; otherwise it
+// is cut in the middle — a third of what fits from its start (which step
+// failed), the rest from its end (why) — and hard-wrapped so every row is full
+// (SWI-35). Each returned line is at most width columns, so the modal never
+// rewraps it.
+func fitDetail(prefix, text string, width, maxLines int) []string {
+	text = sanitizeLine(text, 0)
+	if lines := strings.Split(ansi.Wrap(prefix+text, width, ""), "\n"); len(lines) <= maxLines {
+		return lines
+	}
+	w := ansi.StringWidth(text)
+	cut := func(k int) []string {
+		head := ansi.Truncate(text, k/3, "")
+		tail := ansi.TruncateLeft(text, w-(k-k/3), "")
+		return strings.Split(ansi.Hardwrap(prefix+head+"…"+tail, width, true), "\n")
+	}
+	// The most text that fits. A binary search rather than arithmetic, so
+	// a wide character on a row's edge (which pushes it to the next row) is
+	// accounted for.
+	lo, hi := 0, w
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if len(cut(mid)) <= maxLines {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	lines := cut(lo)
+	if len(lines) > maxLines {
+		// Even the prefix alone is too tall: show what fits of it.
+		lines = lines[:maxLines]
+	}
+	return lines
 }

@@ -1462,3 +1462,31 @@ func TestBulkReplaceReapBound(t *testing.T) {
 		t.Errorf("orphanKillWait+orphanProbeTimeout = %v, swb.BulkReplaceReapBound = %v", orphanKillWait+orphanProbeTimeout, swb.BulkReplaceReapBound)
 	}
 }
+
+// SWI-35: a check failing for as long as its cause lasts logs each distinct
+// error once, not once per retry, plus one line as it is surfaced
+// CHECK_FAILED, which the AGENT_CHECK_FAILED notification correlates with.
+func TestCheckFailureLogDedupe(t *testing.T) {
+	e := newOrphanEnv(t)
+	orphanRetryBase = time.Hour // no retry runs meanwhile; fastOrphans restores it
+	e.put(t, "s", pb.SandboxState_SANDBOX_STATE_RUNNING, pb.AgentStatus_AGENT_STATUS_IDLE, nil)
+	o := e.m.orphans
+	o.setUnknown("s")
+	o.mu.Lock()
+	epoch := o.of("s").epoch
+	o.mu.Unlock()
+	logs := captureLog(t)
+	for _, msg := range []string{"list sandboxes: boom", "list sandboxes: boom", "list sandboxes: boom", "list sandboxes: other"} {
+		o.failed("s", epoch, errors.New(msg))
+	}
+	out := logs.String()
+	if n := strings.Count(out, "check for a detached agent failed"); n != 2 {
+		t.Errorf("failure logged %d times; want 2 (one per distinct error):\n%s", n, out)
+	}
+	if n := strings.Count(out, "surfaced as CHECK_FAILED"); n != 1 || !strings.Contains(out, "still failing after 3 attempts") {
+		t.Errorf("escalation logged %d times; want once, at the third attempt:\n%s", n, out)
+	}
+	if e.state("s") != pb.AgentCheck_STATE_CHECK_FAILED || e.notes.n() != 1 {
+		t.Errorf("state %v, %d notifications; want CHECK_FAILED, one", e.state("s"), e.notes.n())
+	}
+}

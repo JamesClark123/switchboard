@@ -263,13 +263,21 @@ func (r *SbxRunner) Destroy(ctx context.Context, ref string) error {
 	return err
 }
 
-// statusUnparseable is the sentinel status recorded for a listing entry whose
-// own decode failed but whose name or id could still be read (SWI-35).
+// statusUnparseable prefixes the status recorded for a listing entry whose own
+// decode failed but whose name could still be read (SWI-35); the decode error
+// follows it, so a probe that fails on it can say why (unparseableCause).
 // listedState does not recognise it, so the sandbox reads as unknown: reconcile
 // leaves the record as it is and a detached-agent probe fails for that sandbox
 // alone. Leaving the entry out instead would read the sandbox as STOPPED
 // (absent from a successful listing), which SWI-13 forbids for "couldn't tell".
-const statusUnparseable = "unparseable"
+const statusUnparseable = "unparseable: "
+
+// unparseableCause reports whether a listed status is the statusUnparseable
+// sentinel rather than a word sbx printed, and returns the decode error it
+// carries.
+func unparseableCause(status string) (cause string, ok bool) {
+	return strings.CutPrefix(status, statusUnparseable)
+}
 
 // ListStatuses runs `sbx ls --json` once and returns every listed sandbox's
 // lower-cased status keyed by both its name and its id.
@@ -291,9 +299,12 @@ const statusUnparseable = "unparseable"
 // tell" as "stopped" (SWI-13). A sandbox absent from a successful listing is a
 // real answer — it is not running. One entry that fails to decode fails only
 // that sandbox — its keys carry statusUnparseable and the entry is logged once
-// — unless neither its name nor its id can be read, in which case the whole
-// listing is an error: the entry cannot be attributed, and a listing without
-// it would read that sandbox as stopped.
+// — unless its name cannot be read, in which case the whole listing is an
+// error. Records are matched by name (sbxRefs: the display name, or for an old
+// record the switchboard id the container was named by; never sbx's own id),
+// so an entry without a readable name cannot be attributed, and a listing
+// without it would read that sandbox as stopped. The same holds for an entry
+// that decodes but has no name (sbx renaming the field, say).
 func (r *SbxRunner) ListStatuses(ctx context.Context) (map[string]string, error) {
 	// stdout only: a notice sbx prints on stderr (an available update, say) must
 	// not turn a good listing into unparseable output.
@@ -322,15 +333,15 @@ func (r *SbxRunner) ListStatuses(ctx context.Context) (map[string]string, error)
 		decodeErr := json.Unmarshal(raw, &s)
 		if decodeErr != nil {
 			// A future sbx may change one entry (a field's type, say): that
-			// fails this sandbox alone, under whatever keys are still readable.
+			// fails this sandbox alone, as long as its name is readable.
 			s.Name, s.ID = entryKeys(raw)
 		}
-		if s.Name == "" && s.ID == "" {
-			return nil, fmt.Errorf("parse %s ls --json: entry with no readable name or id: %s", r.Bin, trimEntry(raw))
+		if s.Name == "" {
+			return nil, fmt.Errorf("parse %s ls --json: entry with no readable name: %s", r.Bin, trimEntry(raw))
 		}
 		var status string
 		if decodeErr != nil {
-			status = statusUnparseable
+			status = statusUnparseable + decodeErr.Error()
 			r.warnEntryOnce(s.Name, s.ID, decodeErr, raw)
 		} else {
 			status = strings.ToLower(strings.TrimSpace(s.Status))
@@ -378,6 +389,8 @@ func sbxListEntries(out []byte) ([]json.RawMessage, error) {
 
 // entryKeys pulls whatever "name"/"id" strings an entry that failed to decode
 // as a whole still carries; a field that is absent or not a string reads "".
+// The id is recorded alongside the name, but only the name makes the entry
+// attributable (ListStatuses).
 func entryKeys(raw json.RawMessage) (name, id string) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {

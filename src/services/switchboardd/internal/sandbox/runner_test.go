@@ -346,7 +346,9 @@ func listStubSbx(t *testing.T, payload string) *SbxRunner {
 // {"sandboxes":[…]} object to a top-level array. Both shapes parse; an
 // unreadable listing stays an error, never an empty listing (SWI-13); one
 // unreadable entry fails only its own sandbox, recorded under
-// statusUnparseable so it reads as unknown rather than absent (= stopped).
+// statusUnparseable (with its decode error) so it reads as unknown rather
+// than absent (= stopped) — but only if its name is readable, since records
+// match by name: one without a readable name fails the whole listing.
 func TestListStatusesShapes(t *testing.T) {
 	// The v0.50.1 output sample from SWI-35 (trimmed, names redacted).
 	array := `[
@@ -370,6 +372,9 @@ func TestListStatusesShapes(t *testing.T) {
     "workspace_missing": true
   }
 ]`
+	// The sentinel carries the entry's decode error (a number where a string
+	// belongs), so a probe failing on it can say why.
+	const badStatus = statusUnparseable + "json: cannot unmarshal number into Go struct field .status of type string"
 	cases := []struct {
 		name    string
 		payload string
@@ -392,15 +397,22 @@ func TestListStatusesShapes(t *testing.T) {
 			payload: `[{"name":"ok1","id":"id-ok1","status":"running"},{"name":"bad","id":"id-bad","status":5},{"name":"ok2","id":"id-ok2","status":"stopped"}]`,
 			want: map[string]string{
 				"ok1": "running", "id-ok1": "running",
-				"bad": statusUnparseable, "id-bad": statusUnparseable,
+				"bad": badStatus, "id-bad": badStatus,
 				"ok2": "stopped", "id-ok2": "stopped",
 			}},
+		{name: "bad entry with readable name only", payload: `[{"name":"n-x","id":7,"status":"running"}]`,
+			want: map[string]string{"n-x": statusUnparseable + "json: cannot unmarshal number into Go struct field .id of type string"}},
+		// sbx's id never matches a record (sbxRefs), so an entry readable only
+		// by it would leave its sandbox absent: read as stopped (SWI-35 review).
 		{name: "bad entry with readable id only", payload: `[{"name":7,"id":"id-x","status":5}]`,
-			want: map[string]string{"id-x": statusUnparseable}},
+			wantErr: "no readable name"},
 		{name: "bad entry with no readable name or id", payload: `[{"name":1,"id":2,"status":5}]`,
-			wantErr: "no readable name or id"},
+			wantErr: "no readable name"},
 		{name: "entry without name or id", payload: `[{"status":"running"}]`,
-			wantErr: "no readable name or id"},
+			wantErr: "no readable name"},
+		// A renamed name field decodes cleanly with an empty name.
+		{name: "decoded entry without a name", payload: `[{"sandbox_name":"sb1","id":"id-1","status":"running"}]`,
+			wantErr: "no readable name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -442,7 +454,7 @@ func TestListStatusesBadEntryLoggedOnce(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(prev)
 	for i := 0; i < 3; i++ {
-		if statuses, err := r.ListStatuses(context.Background()); err != nil || statuses["bad"] != statusUnparseable {
+		if statuses, err := r.ListStatuses(context.Background()); err != nil || !strings.HasPrefix(statuses["bad"], statusUnparseable) {
 			t.Fatalf("ListStatuses = %v, %v", statuses, err)
 		}
 	}
