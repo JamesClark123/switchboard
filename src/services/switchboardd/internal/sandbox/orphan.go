@@ -533,6 +533,11 @@ func (o *orphans) running(ctx context.Context, id string, fresh bool) (*pb.Sandb
 		return nil, probeFailed, fmt.Errorf("list sandboxes: %w", err)
 	}
 	state, unknown := listedState(statuses, sb)
+	if cause, ok := unparseableCause(unknown); ok {
+		// Not a status sbx printed: its entry for this sandbox could not be
+		// read, and the decode error is what the developer needs (SWI-35).
+		return nil, probeFailed, fmt.Errorf("list sandboxes: can't read this sandbox's entry: %s", cause)
+	}
 	switch {
 	case unknown != "":
 		return nil, probeFailed, fmt.Errorf("sandbox status %q", unknown)
@@ -646,6 +651,7 @@ func (o *orphans) failed(id string, epoch uint64, perr error) {
 		return // cleared meanwhile
 	}
 	st.failures++
+	newErr := st.lastErr != perr.Error()
 	st.lastErr = perr.Error()
 	surfacing := false
 	if st.failures >= orphanMaxFailures || (!st.firstTry.IsZero() && time.Since(st.firstTry) >= orphanUnknownLimit) {
@@ -664,8 +670,23 @@ func (o *orphans) failed(id string, epoch uint64, perr error) {
 		st.retry.Stop()
 	}
 	st.retry = time.AfterFunc(backoff, func() { o.probe(id) })
+	attempts, firstTry := st.failures, st.firstTry
 	o.mu.Unlock()
-	log.Printf("[warn] sandbox %s: check for a detached agent failed: %v (retrying in %s)", id, perr, backoff)
+	// The retry loop can run for as long as the cause lasts (an unreadable
+	// runtime listing, say — SWI-35), so the full error is logged once per
+	// distinct error per sandbox, not once per retry, and once more as the
+	// check is surfaced CHECK_FAILED: the line the developer's
+	// AGENT_CHECK_FAILED notification correlates with.
+	if newErr {
+		log.Printf("[warn] sandbox %s: check for a detached agent failed (attempt %d): %v; retrying with backoff, logged again if the error changes", id, attempts, perr)
+	}
+	if surfacing {
+		since := ""
+		if !firstTry.IsZero() {
+			since = " over " + time.Since(firstTry).Round(time.Second).String()
+		}
+		log.Printf("[warn] sandbox %s: detached-agent check still failing after %d attempts%s; surfaced as CHECK_FAILED, still retrying: %v", id, attempts, since, perr)
+	}
 	out := o.write(id, nil)
 	if !surfacing {
 		return
@@ -946,6 +967,12 @@ func (m *Manager) checkOrphansAtStart(ctx context.Context, all []*pb.Sandbox, sn
 	lctx, cancel := context.WithTimeout(ctx, orphanProbeTimeout)
 	statuses, lerr := m.runner.ListStatuses(lctx)
 	cancel()
+	if lerr != nil {
+		// Say why once for the whole batch (SWI-35): every running sandbox that
+		// may have an agent is left unknown below, and each probe's own failure
+		// names only "list sandboxes: …" per sandbox.
+		log.Printf("[warn] start-up detached-agent check: can't read the runtime listing: %v", lerr)
+	}
 	var probe []probeCandidate
 	for _, sb := range all {
 		id := sb.GetId()

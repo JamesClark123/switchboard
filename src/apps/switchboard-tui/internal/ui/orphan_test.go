@@ -31,7 +31,7 @@ func detachedSandbox(id string, last pb.AgentStatus, worker bool) *pb.Sandbox {
 }
 
 // orphanList is the sandbox list on one fake daemon showing sb.
-func orphanList(t *testing.T, sb *pb.Sandbox) (Model, *fakeDaemon) {
+func orphanList(t testing.TB, sb *pb.Sandbox) (Model, *fakeDaemon) {
 	t.Helper()
 	d := &fakeDaemon{sandboxes: []*pb.Sandbox{sb}}
 	m := withSandboxes(sized(New(d, "/work")), []*pb.Sandbox{sb})
@@ -436,5 +436,200 @@ func TestWorkersViewBulkReplace(t *testing.T) {
 	m, _ = update(m, press("R"))
 	if m.screen != screenOrchDetail || !strings.Contains(m.orchDetail.status, "no idle detached worker") {
 		t.Errorf("nothing to replace: screen %v status %q", m.screen, m.orchDetail.status)
+	}
+}
+
+// SWI-35: the check-failed dialog shows the whole error. A decode failure's
+// useful part (the field and type that changed) is at the end, which the old
+// 60-column cut hid; the modal wraps the full text instead.
+func TestDetachedAgentCheckFailedDialogShowsFullError(t *testing.T) {
+	long := "list sandboxes: parse sbx ls --json: json: cannot unmarshal array into Go value of type map[string]json.RawMessage"
+	m, _ := orphanList(t, checkFailedSandbox("f9", long))
+	m, _ = update(m, press("t"))
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"can't check for a detached agent: list sandboxes:", "json.RawMessage", "Restart the sandbox, or wait for the check?"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("dialog missing %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(modalText(v), "…") {
+		t.Errorf("an error that fits was cut:\n%s", v)
+	}
+}
+
+// SWI-35 review: an error far longer than the screen (a probe's whole stderr)
+// is fitted to the rows the terminal leaves and cut in the middle, so on a
+// small terminal the warning and the key help stay on screen and the error's
+// end is still shown — at the size the dialog opened at and after a resize.
+func TestDetachedAgentCheckFailedDialogFitsSmallTerminal(t *testing.T) {
+	long := "probe: exit status 1: " + strings.Repeat("bash: line 1: noisy stderr output ", 20) + "THE-TAIL-END"
+	if len(long) <= 500 {
+		t.Fatalf("error is %d chars, want > 500", len(long))
+	}
+	// cut: the error is too long for the screen. On a tall one it shows whole:
+	// the room, not a constant, bounds it.
+	sizes := []struct {
+		w, h int
+		cut  bool
+	}{{60, 24, true}, {80, 20, true}, {40, 20, true}, {100, 40, false}}
+	for _, sz := range sizes {
+		m, _ := orphanList(t, checkFailedSandbox("f8", long))
+		m, _ = update(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m, _ = update(m, press("t"))
+		check := func(when string, m Model, h int) {
+			t.Helper()
+			v := ansi.Strip(m.View())
+			if n := len(strings.Split(v, "\n")); n > h {
+				t.Errorf("%dx%d %s: view is %d rows", sz.w, h, when, n)
+			}
+			for _, want := range []string{"Restarting ends every process in it.", "y restart sandbox · n/enter/esc wait"} {
+				if !strings.Contains(v, want) {
+					t.Errorf("%dx%d %s: dialog missing %q:\n%s", sz.w, h, when, want, v)
+				}
+			}
+			// The cut error is hard-wrapped, so its words can span rows.
+			for _, want := range []string{"can't check for a detached agent: probe: exit", "THE-TAIL-END"} {
+				if !strings.Contains(modalText(v), want) {
+					t.Errorf("%dx%d %s: error missing %q:\n%s", sz.w, h, when, want, v)
+				}
+			}
+			if strings.Contains(modalText(v), "…") != sz.cut {
+				t.Errorf("%dx%d %s: error cut = %v, want %v:\n%s", sz.w, h, when, !sz.cut, sz.cut, v)
+			}
+		}
+		check("at open", m, sz.h)
+		// Shrinking the terminal under the open dialog refits the error.
+		m, _ = update(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h - 4})
+		check("after a resize", m, sz.h-4)
+	}
+}
+
+// modalText is a rendered modal's rows inside its border and padding, joined
+// without separators: text hard-wrapped across rows reads as one string.
+func modalText(view string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(view, "\n") {
+		i, j := strings.Index(l, "│"), strings.LastIndex(l, "│")
+		if i < 0 || j <= i {
+			continue
+		}
+		b.WriteString(strings.TrimRight(strings.TrimPrefix(l[i+len("│"):j], "  "), " "))
+	}
+	return b.String()
+}
+
+func checkFailedSandbox(id, errText string) *pb.Sandbox {
+	return &pb.Sandbox{Id: id, DisplayName: "sb-" + id, State: pb.SandboxState_SANDBOX_STATE_RUNNING,
+		Agent: &pb.AgentSession{AgentCheck: &pb.AgentCheck{State: pb.AgentCheck_STATE_CHECK_FAILED, Error: errText}}}
+}
+
+func TestFitDetail(t *testing.T) {
+	if got := fitDetail("p: ", "short", 20, 1); len(got) != 1 || got[0] != "p: short" {
+		t.Errorf("fits: %q", got)
+	}
+	got := fitDetail("p: ", strings.Repeat("x", 100)+"END", 20, 3)
+	if len(got) != 3 || !strings.HasPrefix(got[0], "p: x") || !strings.Contains(strings.Join(got, ""), "…") || !strings.HasSuffix(got[2], "END") {
+		t.Errorf("cut: %q", got)
+	}
+	for _, l := range got {
+		if ansi.StringWidth(l) > 20 {
+			t.Errorf("line wider than 20: %q", l)
+		}
+	}
+	// A prefix that alone is taller than the room shows what fits of it.
+	if got := fitDetail(strings.Repeat("prefix ", 10), "text", 10, 2); len(got) != 2 {
+		t.Errorf("prefix too tall: %q", got)
+	}
+	// SWI-35 review: text that word-wraps one row too tall but fits once
+	// hard-wrapped is shown whole, not cut with a "…" that removes nothing (or
+	// one character). Word wrap needs 5 rows at these widths, hard wrap 4.
+	const prefix = "can't check for a detached agent: "
+	const decode = "list sandboxes: can't read this sandbox's entry: json: cannot unmarshal number into Go struct field .status of type string"
+	for _, width := range []int{40, 39} {
+		got := fitDetail(prefix, decode, width, 4)
+		if len(got) != 4 || strings.Join(got, "") != prefix+decode {
+			t.Errorf("width %d: hard-wrap fit not whole: %q", width, got)
+		}
+	}
+}
+
+// SWI-35 review: a "…" from fitDetail always marks text left out — the whole
+// text didn't fit even hard-wrapped — and every result stays within the width
+// and the rows.
+func TestFitDetailCutsOnlyWhatDoesNotFit(t *testing.T) {
+	const prefix = "can't check for a detached agent: "
+	texts := []string{
+		"list sandboxes: can't read this sandbox's entry: json: cannot unmarshal number into Go struct field .status of type string",
+		"probe: exit status 1: " + strings.Repeat("bash: line 1: noisy stderr output ", 8) + "THE-TAIL-END",
+		"wide 日本語のエラー " + strings.Repeat("寿司 sushi ", 20) + "end",
+	}
+	for _, text := range texts {
+		for width := 36; width <= 75; width++ {
+			for rows := 1; rows <= 8; rows++ {
+				got := fitDetail(prefix, text, width, rows)
+				if len(got) > rows {
+					t.Fatalf("%dx%d: %d rows: %q", width, rows, len(got), got)
+				}
+				for _, l := range got {
+					if ansi.StringWidth(l) > width {
+						t.Fatalf("%dx%d: row wider than %d: %q", width, rows, width, l)
+					}
+				}
+				whole := len(strings.Split(ansi.Hardwrap(prefix+text, width, true), "\n")) <= rows
+				if cut := strings.Contains(strings.Join(got, ""), "…"); cut == whole {
+					t.Errorf("%dx%d: cut = %v though the whole text fits hard-wrapped = %v: %q", width, rows, cut, whole, got)
+				}
+			}
+		}
+	}
+}
+
+// SWI-35 review: a huge error (a probe's whole stderr, up to ~64 KB) is
+// bounded once when the dialog opens, keeping its start and end, so each
+// frame fits a few KB rather than all of it.
+func TestBoundDetail(t *testing.T) {
+	short := strings.Repeat("x", maxDetailWidth)
+	if got := boundDetail(short); got != short {
+		t.Errorf("text at the bound was cut")
+	}
+	huge := "probe: exit status 1: START " + strings.Repeat("stderr noise ", 64<<10/13) + "THE-TAIL-END"
+	got := boundDetail(huge)
+	if w := ansi.StringWidth(got); w != maxDetailWidth+1 {
+		t.Errorf("bounded width %d, want %d", w, maxDetailWidth+1)
+	}
+	if !strings.HasPrefix(got, "probe: exit status 1: START ") || !strings.HasSuffix(got, "THE-TAIL-END") || strings.Count(got, "…") != 1 {
+		t.Errorf("bounded text lost its ends or has more than one cut: %q…%q", got[:40], got[len(got)-40:])
+	}
+	// No later fit's cut reaches the bound's "…": at most one shows.
+	for rows := 1; rows <= 100; rows++ {
+		if n := strings.Count(strings.Join(fitDetail("p: ", got, 68, rows), ""), "…"); n != 1 {
+			t.Fatalf("%d rows: %d cuts shown", rows, n)
+		}
+	}
+
+	m, _ := orphanList(t, checkFailedSandbox("f7", huge))
+	m, _ = update(m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	m, _ = update(m, press("t"))
+	if m.screen != screenConfirm || ansi.StringWidth(m.confirm.detail) != maxDetailWidth+1 {
+		t.Fatalf("dialog detail not bounded at open: screen %v, %d columns", m.screen, ansi.StringWidth(m.confirm.detail))
+	}
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"can't check for a detached agent: probe: exit status 1: START", "THE-TAIL-END", "y restart sandbox · n/enter/esc wait"} {
+		if !strings.Contains(modalText(v), want) && !strings.Contains(v, want) {
+			t.Errorf("dialog missing %q:\n%s", want, v)
+		}
+	}
+}
+
+// BenchmarkConfirmModalHugeDetail is one frame of the check-failed dialog
+// with a ~64 KB error (SWI-35 review: ~6.9 ms before the bound).
+func BenchmarkConfirmModalHugeDetail(b *testing.B) {
+	huge := "probe: exit status 1: " + strings.Repeat("stderr noise ", 64<<10/13) + "THE-TAIL-END"
+	m, _ := orphanList(b, checkFailedSandbox("f6", huge))
+	m, _ = update(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = update(m, press("t"))
+	b.ResetTimer()
+	for b.Loop() {
+		_ = m.confirmModal()
 	}
 }

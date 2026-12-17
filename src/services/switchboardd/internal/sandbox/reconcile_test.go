@@ -517,3 +517,31 @@ func TestAnnounceRepublishesAWriteDuringTheTeardown(t *testing.T) {
 		t.Errorf("published %v; want the current RUNNING last", published)
 	}
 }
+
+// SWI-35 review: an unreadable listing entry is not a status sbx printed, so
+// reconcile leaves its record alone without logging it as an unknown status
+// (the runner logged it with its cause), and a probe that fails on it names
+// the decode error rather than a status called "unparseable".
+func TestUnreadableEntryLeavesTheRecordAndNamesTheCause(t *testing.T) {
+	m, reg, _, _ := newTestManager(t)
+	putRecord(t, reg, "id-s", "s", "s", pb.SandboxState_SANDBOX_STATE_RUNNING)
+	cause := "json: cannot unmarshal number into Go struct field .status of type string"
+	m.runner = &statusRunner{fakeRunner: newFakeRunner(), statuses: map[string]string{"s": statusUnparseable + cause}}
+	logs := captureLog(t)
+	if changed, err := m.Reconcile(context.Background()); err != nil || len(changed) != 0 {
+		t.Errorf("Reconcile = %v, %v; want no change", changed, err)
+	}
+	if got := stateOf(t, reg, "id-s"); got != pb.SandboxState_SANDBOX_STATE_RUNNING {
+		t.Errorf("record with an unreadable entry = %v; want RUNNING kept", got)
+	}
+	if out := logs.String(); strings.Contains(out, "unknown sbx status") {
+		t.Errorf("the sentinel was logged as an sbx status:\n%s", out)
+	}
+	_, out, err := m.orphans.running(context.Background(), "id-s", true)
+	if out != probeFailed || err == nil {
+		t.Fatalf("running = %v, %v; want a failed probe", out, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, cause) || strings.Contains(msg, `status "unparseable`) {
+		t.Errorf("probe error %q; want the decode cause, not a status", msg)
+	}
+}
